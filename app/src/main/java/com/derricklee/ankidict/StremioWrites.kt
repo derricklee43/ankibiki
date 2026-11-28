@@ -436,8 +436,17 @@ data class VideoCueContext(
     val cue: SubtitleCue,
 )
 
-/** Looks up the cue document + timestamp window for a `video_cues` (mediaId, sentence) pair. */
-fun MiningRepository.findVideoCueContext(mediaId: Long, sentence: String): VideoCueContext? {
+/**
+ * Looks up the cue document + timestamp window for a `video_cues` (mediaId, sentence) pair.
+ * When [cueId] > 0 (e.g. opened from the chronological episode transcript view), matches that
+ * exact `stremio_cues.id` so duplicate identical lines in an episode resolve to the tapped
+ * timestamp instead of always picking the first occurrence.
+ */
+fun MiningRepository.findVideoCueContext(
+    mediaId: Long,
+    sentence: String,
+    cueId: Long = -1L,
+): VideoCueContext? {
     if (mediaId < 0L || sentence.isBlank()) return null
     return runCatching {
         val docId = readableDatabase.rawQuery(
@@ -459,8 +468,18 @@ fun MiningRepository.findVideoCueContext(mediaId: Long, sentence: String): Video
             arrayOf(baseId),
         ).use { c -> if (c.moveToFirst()) c.getString(0) else "series" }
 
-        val cue = readableDatabase.rawQuery(
-            "SELECT start_ms, end_ms, text FROM stremio_cues WHERE doc_id = ? AND text = ? ORDER BY start_ms LIMIT 1",
+        val exactCue = if (cueId > 0L) {
+            readableDatabase.rawQuery(
+                "SELECT start_ms, end_ms, text FROM stremio_cues WHERE id = ? AND doc_id = ? LIMIT 1",
+                arrayOf(cueId.toString(), docId.toString()),
+            ).use { c ->
+                if (c.moveToFirst()) SubtitleCue(c.getLong(0), c.getLong(1), c.getString(2)) else null
+            }
+        } else {
+            null
+        }
+        val cue = exactCue ?: readableDatabase.rawQuery(
+            "SELECT start_ms, end_ms, text FROM stremio_cues WHERE doc_id = ? AND text = ? ORDER BY start_ms ASC, end_ms ASC, id ASC LIMIT 1",
             arrayOf(docId.toString(), sentence),
         ).use { c ->
             if (!c.moveToFirst()) return@runCatching null
@@ -476,6 +495,177 @@ fun MiningRepository.findVideoCueContext(mediaId: Long, sentence: String): Video
             cue = cue,
         )
     }.getOrNull()
+}
+
+/**
+ * Loads the full chronological subtitle transcript for a mined episode (Phase 1,
+ * docs/episode-transcript-view-design.md). Resolves the active `video_cues` media ref so
+ * retired re-mine generations are never shown, and merges per-sentence occurrence & saved-clip
+ * counts in two grouped queries (zero N+1).
+ */
+fun MiningRepository.loadEpisodeTranscript(
+    videoId: String,
+    baseId: String,
+    requestedDocId: Long = -1L,
+    context: android.content.Context? = null,
+): EpisodeTranscriptBundle? {
+    val db = readableDatabase
+    // Resolve the active (docId, mediaId) for this episode, preferring requestedDocId if still active.
+    var docId = -1L
+    var mediaId = -1L
+    if (requestedDocId > 0L) {
+        db.rawQuery(
+            "SELECT id FROM media_refs WHERE kind = 'video_cues' AND ref_int = ? AND active = 1 LIMIT 1",
+            arrayOf(requestedDocId.toString()),
+        ).use { c ->
+            if (c.moveToFirst()) {
+                docId = requestedDocId
+                mediaId = c.getLong(0)
+            }
+        }
+    }
+    if (docId <= 0L) {
+        db.rawQuery(
+            """
+            SELECT d.id, m.id
+            FROM stremio_cue_documents d
+            JOIN media_refs m ON m.kind = 'video_cues' AND m.ref_int = d.id AND m.active = 1
+            WHERE d.video_id = ?
+            ORDER BY d.created_at DESC, d.id DESC
+            LIMIT 1
+            """.trimIndent(),
+            arrayOf(videoId),
+        ).use { c ->
+            if (c.moveToFirst()) {
+                docId = c.getLong(0)
+                mediaId = c.getLong(1)
+            }
+        }
+    }
+    if (docId <= 0L && requestedDocId > 0L) {
+        // Fallback when cues exist without an active media_ref (defensive against partial test DBs).
+        val hasCues = db.rawQuery(
+            "SELECT 1 FROM stremio_cues WHERE doc_id = ? LIMIT 1",
+            arrayOf(requestedDocId.toString()),
+        ).use { it.moveToFirst() }
+        if (hasCues) {
+            docId = requestedDocId
+            mediaId = db.rawQuery(
+                "SELECT id FROM media_refs WHERE kind = 'video_cues' AND ref_int = ? LIMIT 1",
+                arrayOf(requestedDocId.toString()),
+            ).use { c -> if (c.moveToFirst()) c.getLong(0) else -1L }
+        }
+    }
+    if (docId <= 0L) return null
+
+    val occStats = HashMap<String, Triple<Int, Int, Int>>()
+    val savedAudioFileNames = HashMap<String, String>()
+    var detectedLang: LanguageTag? = null
+    if (mediaId >= 0L) {
+        db.rawQuery(
+            """
+            SELECT o.sentence,
+                   SUM(CASE WHEN o.state = 'UNSEEN' AND i.visibility_state = 'ACTIVE' AND i.is_hidden = 0 THEN 1 ELSE 0 END),
+                   SUM(CASE WHEN o.state IN ('UNSEEN', 'SEEN') THEN 1 ELSE 0 END),
+                   SUM(CASE WHEN o.state = 'DELETED' THEN 1 ELSE 0 END),
+                   MAX(o.language_tag)
+            FROM item_occurrences o
+            LEFT JOIN extracted_items i
+              ON o.language_tag = i.language_tag
+             AND o.item_type = i.item_type
+             AND o.expression = i.expression
+            WHERE o.media_id = ?
+            GROUP BY o.sentence
+            """.trimIndent(),
+            arrayOf(mediaId.toString()),
+        ).use { c ->
+            while (c.moveToNext()) {
+                val sentence = c.getString(0) ?: continue
+                occStats[sentence] = Triple(c.getInt(1), c.getInt(2), c.getInt(3))
+                if (detectedLang == null) {
+                    detectedLang = c.getStringOrNull(4)?.let { runCatching { LanguageTag.valueOf(it) }.getOrNull() }
+                }
+            }
+        }
+        db.rawQuery(
+            "SELECT sentence, audio_file FROM saved_video_clips WHERE media_id = ?",
+            arrayOf(mediaId.toString()),
+        ).use { c ->
+            while (c.moveToNext()) {
+                val sentence = c.getStringOrNull(0) ?: continue
+                savedAudioFileNames[sentence] = c.getStringOrNull(1).orEmpty()
+            }
+        }
+    }
+
+    val effectiveBase = baseId.ifBlank { VideoSourceLabel.baseId(videoId) ?: videoId }
+    val settings = stremioSettingsFor(videoId, effectiveBase)
+    val languageTag = detectedLang
+        ?: StremioExtractionEngine.tagForLang(settings.subtitleLang)
+
+    val savedDir = context?.let { SavedVideoClipStorage.dir(it) }
+    val cachedAudioByName: Map<String, java.io.File> = if (context != null) {
+        val prefix = "doc${docId}_"
+        VideoSliceService.sliceDir(context)
+            .listFiles { f -> f.isFile && f.name.startsWith(prefix) && f.name.endsWith(".m4a") && f.length() > 0L }
+            ?.associateBy { it.name }
+            ?: emptyMap()
+    } else {
+        emptyMap()
+    }
+
+    val lines = ArrayList<EpisodeTranscriptLine>()
+    db.rawQuery(
+        "SELECT id, start_ms, end_ms, text FROM stremio_cues WHERE doc_id = ? ORDER BY start_ms ASC, end_ms ASC, id ASC",
+        arrayOf(docId.toString()),
+    ).use { c ->
+        while (c.moveToNext()) {
+            val cueId = c.getLong(0)
+            val startMs = c.getLong(1)
+            val endMs = c.getLong(2)
+            val text = c.getString(3).orEmpty()
+            val stats = occStats[text]
+            val savedAudioName = savedAudioFileNames[text]
+            val savedFile = if (savedDir != null && !savedAudioName.isNullOrBlank()) {
+                java.io.File(savedDir, savedAudioName)
+            } else {
+                null
+            }
+            val audioPath = if (context != null) {
+                EpisodeTranscript.resolveCueAudioPath(
+                    docId = docId,
+                    startMs = startMs,
+                    endMs = endMs,
+                    savedAudioFile = savedFile,
+                    cachedAudioByName = cachedAudioByName,
+                    audioTrack = settings.audioTrack,
+                    offsetMs = settings.offsetMs,
+                )
+            } else {
+                null
+            }
+            lines.add(
+                EpisodeTranscriptLine(
+                    cueId = cueId,
+                    startMs = startMs,
+                    endMs = endMs,
+                    text = text,
+                    unseenWordCount = stats?.first ?: 0,
+                    liveWordCount = stats?.second ?: 0,
+                    deletedWordCount = stats?.third ?: 0,
+                    hasSavedClip = text in savedAudioFileNames,
+                    audioFilePath = audioPath,
+                ),
+            )
+        }
+    }
+
+    return EpisodeTranscriptBundle(
+        docId = docId,
+        mediaId = mediaId,
+        languageTag = languageTag,
+        lines = lines,
+    )
 }
 
 /** JSON dump of a doc's cues for debugging/inspection from any screen. */
@@ -590,4 +780,55 @@ fun MiningRepository.deleteMinedEpisode(
         occurrencesDeleted = occDeleted,
         clipsDeleted = clipsDeleted,
     )
+}
+
+/**
+ * One-time idempotent corpus cleanup (2026-11-27): removes HTML bidi entities (`&lrm;`,
+ * `&rlm;`, `&#8206;`, `&#x200E;`, etc.) and raw invisible bidi/zero-width controls from
+ * previously mined sentences in `stremio_cues`, `item_occurrences`, `saved_video_clips`,
+ * and `undo_log`. Safe to re-run; returns the total number of rows updated.
+ */
+fun MiningRepository.cleanSubtitleBidiEntitiesFromCorpus(): Int {
+    var updated = 0
+    inTransaction {
+        val db = writableDatabase
+        updated += cleanColumn(db, "item_occurrences", "id", "sentence", uniqueConflictDrop = false)
+        updated += cleanColumn(db, "stremio_cues", "id", "text", uniqueConflictDrop = true)
+        updated += cleanColumn(db, "saved_video_clips", "id", "sentence", uniqueConflictDrop = true)
+        updated += cleanColumn(db, "undo_log", "id", "payload", uniqueConflictDrop = false)
+    }
+    return updated
+}
+
+private fun cleanColumn(
+    db: android.database.sqlite.SQLiteDatabase,
+    table: String,
+    idCol: String,
+    textCol: String,
+    uniqueConflictDrop: Boolean,
+): Int {
+    val dirty = ArrayList<Pair<Long, String>>()
+    db.rawQuery("SELECT $idCol, $textCol FROM $table", null).use { c ->
+        while (c.moveToNext()) {
+            val id = c.getLong(0)
+            val raw = c.getString(1) ?: continue
+            val cleaned = SubtitleParser.stripBidiEntitiesAndControls(raw)
+            if (cleaned != raw) dirty += id to cleaned
+        }
+    }
+    var count = 0
+    for ((id, cleaned) in dirty) {
+        val cv = ContentValues().apply { put(textCol, cleaned) }
+        try {
+            count += db.update(table, cv, "$idCol = ?", arrayOf(id.toString()))
+        } catch (e: android.database.sqlite.SQLiteConstraintException) {
+            if (uniqueConflictDrop) {
+                db.delete(table, "$idCol = ?", arrayOf(id.toString()))
+                count++
+            } else {
+                throw e
+            }
+        }
+    }
+    return count
 }

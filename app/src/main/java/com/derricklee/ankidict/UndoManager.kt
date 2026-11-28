@@ -183,6 +183,50 @@ internal object UndoManager {
                 m.photo?.let { repo.restorePhotoRow(it) }
                 repo.restoreOccurrenceScopeAll(mediaId, m.occurrences)
             }
+            UndoAction.BATCH_OCCURRENCE_STATE -> {
+                // header: expectedNewState; occurrences: pre-mutation captured rows.
+                val expectedNew = h.getOrNull(0) ?: return true
+                if (m.occurrences.isEmpty()) return true
+                for (r in m.occurrences) {
+                    if (repo.undoOccState(r.id) != expectedNew) return false
+                }
+                for (r in m.occurrences) {
+                    repo.restoreOccurrenceState(r.id, r.state)
+                }
+            }
+            UndoAction.BATCH_SET_ITEM_VISIBILITY -> {
+                // header: expectedNewVisibility, followed by 5-tuples (lang, type, expr, oldVis, oldIsHidden).
+                val expectedNew = h.getOrNull(0) ?: return true
+                val items = h.drop(1).chunked(5).filter { it.size == 5 }
+                for (item in items) {
+                    val current = repo.undoItemVisibility(item[0], item[1], item[2])
+                    if (current != null && current.first != expectedNew) return false
+                }
+                for (item in items) {
+                    repo.restoreItemVisibility(item[0], item[1], item[2], item[3], item[4] == "1")
+                }
+                for (r in m.occurrences) {
+                    if (repo.undoOccState(r.id) != null) repo.restoreOccurrenceState(r.id, r.state)
+                }
+            }
+            UndoAction.BATCH_MOVE_TO_FOLDER -> {
+                // header: expectedNewFolderId ("" = null), followed by 4-tuples (lang, type, expr, oldFolderId).
+                if (h.isEmpty()) return true
+                val expectedNew = h[0].toLongOrNull()
+                val items = h.drop(1).chunked(4).filter { it.size == 4 }
+                for (item in items) {
+                    val (exists, currentFolder) = repo.undoItemFolderState(item[0], item[1], item[2])
+                    if (exists && currentFolder != expectedNew) return false
+                    val oldFolder = item[3].toLongOrNull()
+                    if (oldFolder != null && !repo.wordFolderExists(oldFolder)) return false
+                }
+                for (item in items) {
+                    repo.restoreItemFolderId(item[0], item[1], item[2], item[3].toLongOrNull())
+                }
+                for (r in m.occurrences) {
+                    if (repo.undoOccState(r.id) != null) repo.restoreOccurrenceState(r.id, r.state)
+                }
+            }
         }
         return true
     }

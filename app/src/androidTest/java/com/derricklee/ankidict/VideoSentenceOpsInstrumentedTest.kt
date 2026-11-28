@@ -215,6 +215,64 @@ class VideoSentenceOpsInstrumentedTest {
         assertEquals(null, repo.findVideoCueContext(photoRef, "写真の猫。"))
     }
 
+    @Test
+    fun episodeTranscript_chronologicalOrderStatsAndCueIdDisambiguation() {
+        val docId = repo.createStremioDoc(
+            videoId = "tt1111111:1:3",
+            generation = "gen1",
+            choice = SubtitleChoice("s1", "jpn", "Show.S01E03.jpn.srt", "https://example/s1.srt", "kitsu"),
+            fileHash = "hash-ep3",
+            infoHash = null,
+            fileIdx = null,
+            now = 300_000L,
+        )
+        val mediaId = repo.getOrCreateMediaRef(
+            kind = "video_cues",
+            refInt = docId,
+            label = "tt1111111:1:3",
+            attrsJson = """{"doc_id":$docId,"video_id":"tt1111111:1:3","series":"Test Show","title":"Ep 3"}""",
+        )
+        // Insert cues out of order, including same startMs tie-break, zero-candidate line,
+        // and duplicate identical line "何？" at two different timestamps.
+        repo.replaceStremioCues(
+            docId,
+            listOf(
+                SubtitleCue(180_000L, 182_000L, "何？"),
+                SubtitleCue(5_000L, 7_000L, "はい"),
+                SubtitleCue(12_000L, 15_000L, "海賊王になる"),
+                SubtitleCue(12_000L, 14_000L, "先に終わる字幕"),
+                SubtitleCue(20_000L, 22_000L, "何？"),
+            ),
+        )
+        repo.upsertExtractedItem(LanguageTag.JAPANESE, ItemType.WORD, "海賊", "海賊", "かいぞく", "pirate")
+        repo.upsertExtractedItem(LanguageTag.JAPANESE, ItemType.WORD, "何", "何", "なに", "what")
+        repo.insertOccurrence(LanguageTag.JAPANESE, ItemType.WORD, "海賊", photoId = null, sentence = "海賊王になる", createdAt = 300L, mediaId = mediaId)
+        val occNani = repo.insertOccurrence(LanguageTag.JAPANESE, ItemType.WORD, "何", photoId = null, sentence = "何？", createdAt = 301L, mediaId = mediaId)
+        repo.markOccurrenceSeen(occNani)
+
+        val bundle = repo.loadEpisodeTranscript("tt1111111:1:3", "tt1111111", docId)!!
+        assertEquals(docId, bundle.docId)
+        assertEquals(mediaId, bundle.mediaId)
+        assertEquals(LanguageTag.JAPANESE, bundle.languageTag)
+        assertEquals(
+            listOf("はい", "先に終わる字幕", "海賊王になる", "何？", "何？"),
+            bundle.lines.map { it.text },
+        )
+        assertEquals(listOf(5_000L, 12_000L, 12_000L, 20_000L, 180_000L), bundle.lines.map { it.startMs })
+        // Zero-candidate cue preserved with 0 unseen; "海賊王になる" has 1 unseen; "何？" was marked SEEN -> 0 unseen, 1 live
+        assertEquals(0, bundle.lines[0].unseenWordCount)
+        assertEquals(1, bundle.lines[2].unseenWordCount)
+        assertEquals(0, bundle.lines[3].unseenWordCount)
+        assertEquals(1, bundle.lines[3].liveWordCount)
+
+        // cueId disambiguates the second "何？" at 180_000ms vs default fallback (first at 20_000ms)
+        val secondNaniCueId = bundle.lines[4].cueId
+        val firstCtx = repo.findVideoCueContext(mediaId, "何？")!!
+        val secondCtx = repo.findVideoCueContext(mediaId, "何？", secondNaniCueId)!!
+        assertEquals(20_000L, firstCtx.cue.startMs)
+        assertEquals(180_000L, secondCtx.cue.startMs)
+    }
+
     companion object {
         private const val DB_NAME = "mining_video_sentence_test.db"
     }

@@ -53,7 +53,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var recentPhotosAdapter: PhotoThumbnailAdapter
     private lateinit var recentWordsAdapter: ExtractedOccurrenceAdapter
     private lateinit var recentGrammarAdapter: ExtractedOccurrenceAdapter
+    private lateinit var dictWordsAdapter: WordDefinitionAdapter
+    private lateinit var userDictionaryController: UserDictionaryController
     private var currentRecentPhotos: List<ScrapedPhoto> = emptyList()
+    private var dictWordRows: List<WordDefinitionRow> = emptyList()
+    private var dictTabIndex: Int = 0 // 0 = 単語, 1 = ユーザー事典
 
     private val searchHandler = Handler(Looper.getMainLooper())
     private var pendingSearch: Runnable? = null
@@ -116,6 +120,15 @@ class MainActivity : AppCompatActivity() {
                 }
                 getSharedPreferences("maintenance", Context.MODE_PRIVATE).edit()
                     .putBoolean("nameplate_backfill_v9", true).apply()
+            }
+        }
+        // One-time cleanup (2026-11-27): strip HTML bidi entities (&lrm; etc.) & invisible
+        // controls from any already-mined sentences/cues/undo rows.
+        val maintPrefs = getSharedPreferences("maintenance", Context.MODE_PRIVATE)
+        if (!maintPrefs.getBoolean("strip_lrm_entities_v1", false)) {
+            miningExecutor.execute {
+                runCatching { miningRepository.cleanSubtitleBidiEntitiesFromCorpus() }
+                maintPrefs.edit().putBoolean("strip_lrm_entities_v1", true).apply()
             }
         }
         miningPipelineRunner = MiningPipelineRunner.createDefault(
@@ -184,6 +197,9 @@ class MainActivity : AppCompatActivity() {
             // undo delivery: a child screen (photo delete, word action) that finish()ed back
             // here owns the newest unannounced memento until this snackbar is offered (once).
             UndoUi.maybeShow(binding.root, miningRepository) { refreshMiningDashboard() }
+        } else if (binding.dictionaryContainer.visibility == View.VISIBLE) {
+            refreshDictionaryTab()
+            UndoUi.maybeShow(binding.root, miningRepository) { refreshDictionaryTab() }
         }
     }
 
@@ -239,18 +255,30 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, ClaimsQueueActivity::class.java))
         }
 
+        setupDictionaryTab()
+
         binding.bottomNav.setOnItemSelectedListener { item ->
             when (item.itemId) {
                 R.id.nav_lookup -> {
                     binding.lookupContainer.visibility = View.VISIBLE
                     binding.mineContainer.visibility = View.GONE
+                    binding.dictionaryContainer.visibility = View.GONE
                     true
                 }
                 R.id.nav_mine -> {
                     hideKeyboard()
                     binding.lookupContainer.visibility = View.GONE
                     binding.mineContainer.visibility = View.VISIBLE
+                    binding.dictionaryContainer.visibility = View.GONE
                     refreshMiningDashboard()
+                    true
+                }
+                R.id.nav_dictionary -> {
+                    hideKeyboard()
+                    binding.lookupContainer.visibility = View.GONE
+                    binding.mineContainer.visibility = View.GONE
+                    binding.dictionaryContainer.visibility = View.VISIBLE
+                    refreshDictionaryTab()
                     true
                 }
                 else -> false
@@ -259,19 +287,124 @@ class MainActivity : AppCompatActivity() {
         binding.bottomNav.selectedItemId = R.id.nav_lookup
     }
 
+    private fun setupDictionaryTab() {
+        dictWordsAdapter = WordDefinitionAdapter { row ->
+            startActivity(
+                WordGrammarDetailActivity.newIntent(
+                    context = this,
+                    occurrenceId = row.occurrenceId,
+                    languageTag = row.languageTag,
+                    itemType = row.itemType,
+                    expression = row.expression,
+                ),
+            )
+        }
+        binding.dictWordsRecyclerView.layoutManager = LinearLayoutManager(this)
+        binding.dictWordsRecyclerView.adapter = dictWordsAdapter
+
+        userDictionaryController = UserDictionaryController(
+            activity = this,
+            miningRepository = miningRepository,
+            listContainer = binding.dictUserListContainer,
+            addButton = binding.dictAddUserWordButton,
+            statusView = binding.dictUserStatusText,
+            undoAnchor = binding.root,
+            onCorpusChanged = { loadDictionaryWords() },
+        )
+        binding.dictAddUserWordButton.setOnClickListener {
+            userDictionaryController.showEntryDialog(null)
+        }
+
+        binding.dictionaryTabs.addTab(
+            binding.dictionaryTabs.newTab().setText(getString(R.string.col_word)),
+        )
+        binding.dictionaryTabs.addTab(
+            binding.dictionaryTabs.newTab().setText(getString(R.string.user_dictionary_title)),
+        )
+        binding.dictionaryTabs.addOnTabSelectedListener(
+            object : com.google.android.material.tabs.TabLayout.OnTabSelectedListener {
+                override fun onTabSelected(tab: com.google.android.material.tabs.TabLayout.Tab) {
+                    selectDictionarySubTab(tab.position)
+                }
+                override fun onTabUnselected(tab: com.google.android.material.tabs.TabLayout.Tab) = Unit
+                override fun onTabReselected(tab: com.google.android.material.tabs.TabLayout.Tab) = Unit
+            },
+        )
+
+        binding.dictSearchEditText.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                val q = s?.toString().orEmpty()
+                renderDictionaryWords()
+                userDictionaryController.setFilterQuery(q)
+            }
+        })
+    }
+
+    private fun selectDictionarySubTab(position: Int) {
+        dictTabIndex = position
+        val isWords = position == 0
+        binding.dictWordsPanel.visibility = if (isWords) View.VISIBLE else View.GONE
+        binding.dictUserPanel.visibility = if (isWords) View.GONE else View.VISIBLE
+        binding.dictAddUserWordButton.visibility = if (isWords) View.GONE else View.VISIBLE
+        refreshDictionaryTab()
+    }
+
+    private fun refreshDictionaryTab() {
+        if (dictTabIndex == 0) {
+            loadDictionaryWords()
+        } else {
+            userDictionaryController.loadEntries()
+        }
+    }
+
+    private fun loadDictionaryWords() {
+        miningExecutor.execute {
+            val rows = miningRepository.getCanonicalItemDefinitions(LanguageTag.JAPANESE, ItemType.WORD)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                dictWordRows = rows
+                renderDictionaryWords()
+            }
+        }
+    }
+
+    private fun renderDictionaryWords() {
+        val query = binding.dictSearchEditText.text?.toString().orEmpty()
+        val shown = if (query.isBlank()) {
+            dictWordRows
+        } else {
+            dictWordRows.filter { ItemSearch.matches(it.expression, it.kana, query) }
+        }
+        dictWordsAdapter.submitList(shown)
+        binding.dictEmptyWordsText.visibility = if (shown.isEmpty()) View.VISIBLE else View.GONE
+    }
+
     private fun openFullListAndDetail(row: ExtractedOccurrenceRow) {
         val listIntent = ExtractedListActivity.newIntent(
             context = this,
             itemType = row.itemType,
             languageTag = row.languageTag,
         )
-        val detailIntent = WordGrammarDetailActivity.newIntent(
-            context = this,
-            occurrenceId = row.occurrenceId,
-            languageTag = row.languageTag,
-            itemType = row.itemType,
-            expression = row.expression,
-        )
+        val detailIntent = if (row.sentence.isNotBlank()) {
+            val anchorPhotoId = if (row.mediaKind == "photo") row.photoId else -1L
+            SentenceDetailActivity.newIntent(
+                context = this,
+                photoId = anchorPhotoId,
+                sentence = row.sentence,
+                languageTag = row.languageTag,
+                mediaId = row.mediaId,
+            )
+        } else {
+            WordGrammarDetailActivity.newIntent(
+                context = this,
+                occurrenceId = row.occurrenceId,
+                languageTag = row.languageTag,
+                itemType = row.itemType,
+                expression = row.expression,
+            )
+        }
         startActivities(arrayOf(listIntent, detailIntent))
     }
 
@@ -408,13 +541,6 @@ class MainActivity : AppCompatActivity() {
         stremioRow.root.setOnClickListener {
             recoveryPopup?.dismiss()
             startActivity(Intent(this, StremioConsoleActivity::class.java))
-        }
-        // user dictionary (docs/user-dictionary-design.md, RULED 2026-11-26)
-        val userDictRow = ItemSettingsActionBinding.inflate(layoutInflater, popupBinding.togglesContainer, true)
-        userDictRow.actionLabel.setText(R.string.user_dictionary_title)
-        userDictRow.root.setOnClickListener {
-            recoveryPopup?.dismiss()
-            startActivity(UserDictionaryActivity.newIntent(this))
         }
         // a11y capture health (roadmap D1): read-only status row — a silent WebView
         // selection-capture regression must surface here, not as an "app is broken" debug day

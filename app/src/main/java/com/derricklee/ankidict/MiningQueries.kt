@@ -809,7 +809,10 @@ fun MiningRepository.getActiveOccurrences(query: OccurrenceQuery): List<Extracte
             o.created_at,
             i.kana,
             f.name AS folder_name,
-            m.kind
+            m.kind,
+            CASE WHEN m.kind = 'photo' THEN COALESCE(o.photo_id, m.ref_int, -1) ELSE -1 END,
+            COALESCE(o.media_id, m.id),
+            o.sentence
         FROM item_occurrences o
         JOIN extracted_items i
           ON o.language_tag = i.language_tag
@@ -842,6 +845,9 @@ fun MiningRepository.getActiveOccurrences(query: OccurrenceQuery): List<Extracte
                     kana = cursor.getStringOrNull(9),
                     folderName = cursor.getStringOrNull(10),
                     mediaKind = cursor.getStringOrNull(11) ?: "photo",
+                    photoId = cursor.getLong(12),
+                    mediaId = cursor.getLong(13),
+                    sentence = cursor.getStringOrNull(14).orEmpty(),
                 ),
             )
         }

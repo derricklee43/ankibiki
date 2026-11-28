@@ -100,6 +100,12 @@ data class ScrapedPhoto(
     val flagColor: String? = null,
 )
 
+data class CanonicalItemKey(
+    val languageTag: LanguageTag,
+    val itemType: ItemType,
+    val expression: String,
+)
+
 data class ExtractedOccurrenceRow(
     val occurrenceId: Long,
     val languageTag: LanguageTag,
@@ -115,7 +121,15 @@ data class ExtractedOccurrenceRow(
     val folderName: String? = null,
     /** v15 media_refs.kind ('photo' | 'video_cues' | future) for inbox source badges (U1). */
     val mediaKind: String = "photo",
+    /** Photo anchor for photo-backed occurrences (-1 for non-photo rows). */
+    val photoId: Long = -1L,
+    /** v15 media_refs.id anchoring this occurrence's sentence (photo or video). */
+    val mediaId: Long = -1L,
+    /** Stored sentence text for this occurrence (opens SentenceDetailActivity on tap). */
+    val sentence: String = "",
 ) {
+    fun canonicalKey(): CanonicalItemKey = CanonicalItemKey(languageTag, itemType, expression)
+
     fun formatFrequencyColumn(): String = formatFrequencySummary(occurrenceCount, levelBadge, corpusRank)
 }
 

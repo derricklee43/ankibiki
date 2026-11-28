@@ -34,26 +34,76 @@ object SubtitleParser {
         if (text.isBlank()) null else SubtitleCue(r.startMs, r.endMs, text)
     }
 
-    /** cue text normalization: strip timing/format tags, join multi-line cues with space. */
+    /** cue text normalization: strip timing/format tags, decode HTML entities, join multi-line cues. */
     fun cleanLines(lines: List<String>): String = lines
         .joinToString(" ") { stripTags(it) }
+        .let { decodeHtmlEntities(it) }
+        // Subtitle files carry invisible formatting controls (bidi isolates U+202A-E,
+        // direction marks, zero-widths, BOMs) either raw OR as HTML entities (&lrm;,
+        // &rlm;, &#8206;, &#x200E;). Strip after entity decoding so both forms vanish
+        // before tokenization/matching. NB: keep escapes ASCII-only in source.
+        .replace(INVISIBLE_REGEX, "")
         .trim()
         .replace(Regex("\\s+"), " ")
-        // Subtitle files carry invisible formatting controls (bidi isolates U+202A-E,
-        // direction marks, zero-widths, BOMs). They sit INSIDE words in fan subs
-        // (device 2026-11-26: "U+202A + 竈門炭治郎です～！ + U+202C" broke exact-
-        // substring name matching while Kuromoji tokenized around them) — text
-        // truth must be clean. NB: keep this comment ASCII-escaped; the raw
-        // characters in source are exactly the hazard being removed.
+
+    /**
+     * Strips named/numeric HTML direction-mark entities (`&lrm;`, `&rlm;`, `&zwnj;`, `&zwj;`,
+     * `&#8206;`, `&#x200E;`, etc.) and invisible Unicode bidi/zero-width controls from stored
+     * sentences/cues (used by the one-time corpus cleanup migration).
+     */
+    fun stripBidiEntitiesAndControls(text: String): String = text
+        .replace(BIDI_ENTITY_REGEX, "")
+        .replace(NUMERIC_ENTITY_REGEX) { m ->
+            val cp = parseEntityCodePoint(m)
+            if (cp != null && isInvisibleControl(cp)) "" else m.value
+        }
         .replace(INVISIBLE_REGEX, "")
+
+    /** Decodes HTML named + numeric entities common in SRT/VTT/Netflix subtitle files. */
+    fun decodeHtmlEntities(text: String): String {
+        if (!text.contains('&')) return text
+        return text
+            .replace(BIDI_ENTITY_REGEX, "")
+            .replace(NAMED_ENTITY_REGEX) { m ->
+                when (m.groupValues[1].lowercase()) {
+                    "nbsp" -> " "
+                    "amp" -> "&"
+                    "lt" -> "<"
+                    "gt" -> ">"
+                    "quot" -> "\""
+                    "apos" -> "'"
+                    else -> m.value
+                }
+            }
+            .replace(NUMERIC_ENTITY_REGEX) { m ->
+                val cp = parseEntityCodePoint(m)
+                if (cp != null && Character.isValidCodePoint(cp)) String(Character.toChars(cp)) else m.value
+            }
+    }
+
+    private fun parseEntityCodePoint(match: MatchResult): Int? {
+        val hex = match.groupValues[1]
+        val dec = match.groupValues[2]
+        return when {
+            hex.isNotEmpty() -> hex.toIntOrNull(16)
+            dec.isNotEmpty() -> dec.toIntOrNull(10)
+            else -> null
+        }
+    }
+
+    private fun isInvisibleControl(cp: Int): Boolean =
+        cp in 0x200B..0x200F || cp in 0x202A..0x202E || cp == 0x2060 || cp in 0x2066..0x2069 || cp == 0xFEFF
 
     private val INVISIBLE_REGEX = Regex(
         "[\\u200B\\u200C\\u200D\\u200E\\u200F\\u202A-\\u202E\\u2060\\u2066-\\u2069\\uFEFF]",
     )
+    private val BIDI_ENTITY_REGEX = Regex("(?i)&(?:lrm|rlm|zwnj|zwj);")
+    private val NAMED_ENTITY_REGEX = Regex("(?i)&(nbsp|amp|lt|gt|quot|apos);")
+    private val NUMERIC_ENTITY_REGEX = Regex("&#(?:[xX]([0-9a-fA-F]{1,6})|(\\d{1,7}));")
 
     private val TAG_REGEX = Regex("<[^>]*>")
     private fun stripTags(line: String): String =
-        line.replace(TAG_REGEX, "").replace("&nbsp;", " ").trim()
+        line.replace(TAG_REGEX, "").trim()
 
     private val TS = Regex(
         """(\d{1,2}:)?(\d{1,2}):(\d{2})[.,](\d{1,3})"""

@@ -8,6 +8,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
+import android.widget.PopupWindow
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
@@ -15,6 +16,8 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.derricklee.ankidict.databinding.ActivityStremioConsoleBinding
+import com.derricklee.ankidict.databinding.ItemStremioTokenRowBinding
+import com.derricklee.ankidict.databinding.PopupSettingsBinding
 
 /**
  * Stremio Mining Console entry screen (design §3): mirrors the cloud library locally.
@@ -37,6 +40,15 @@ class StremioConsoleActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityStremioConsoleBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        val baseLeft = binding.root.paddingLeft
+        val baseTop = binding.root.paddingTop
+        val baseRight = binding.root.paddingRight
+        val baseBottom = binding.root.paddingBottom
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(binding.root) { v, insets ->
+            val i = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            v.setPadding(baseLeft + i.left, baseTop + i.top, baseRight + i.right, baseBottom + i.bottom)
+            insets
+        }
         miningRepository = MiningRepository(this)
         prefs = StremioPrefs(this)
         client = StremioClient(UrlStremioTransport())
@@ -45,40 +57,71 @@ class StremioConsoleActivity : AppCompatActivity() {
         binding.consoleList.layoutManager = LinearLayoutManager(this)
         binding.consoleList.adapter = adapter
 
-        binding.refreshButton.setOnClickListener { startSync() }
-        binding.rdTokenButton.setOnClickListener { promptRdToken() }
-        binding.jimakuKeyButton.setOnClickListener { promptJimakuKey() }
-        renderHeader()
+        binding.backButton.setOnClickListener { finish() }
+        binding.settingsButton.setOnClickListener { showSettingsMenu() }
         AppIo.io.execute {
             val cached = miningRepository.loadStremioLibrary()
             runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 rows.clear(); rows.addAll(cached); adapter.notifyDataSetChanged()
+            }
+        }
+        startSync()
+    }
+
+    private fun statusSummary(): String {
+        val auth = prefs.authKey != null
+        return buildString {
+            append(if (auth) "Stremio: linked" else "Stremio: not linked")
+            when {
+                syncing -> append("\nsyncing…")
+                prefs.lastSyncAt > 0 -> {
+                    append("\nlast sync ")
+                    append(android.text.format.DateFormat.getTimeFormat(this@StremioConsoleActivity)
+                        .format(prefs.lastSyncAt))
+                }
             }
         }
     }
 
-    private fun renderHeader() {
-        val auth = prefs.authKey != null
-        val rd = prefs.rdToken
-        val jm = prefs.jimakuKey
-        binding.headerText.text = buildString {
-            append(if (auth) "Stremio: linked" else "Stremio: not linked")
-            append("  |  RD: ")
-            append(if (rd == null) "not configured" else StremioPrefs.mask(rd))
-            append("  |  Jimaku: ")
-            append(if (jm == null) "not configured" else StremioPrefs.mask(jm))
-            if (prefs.lastSyncAt > 0) {
-                append("\nlast sync ")
-                append(android.text.format.DateFormat.getTimeFormat(this@StremioConsoleActivity)
-                    .format(prefs.lastSyncAt))
+    private fun showSettingsMenu() {
+        val popupBinding = PopupSettingsBinding.inflate(layoutInflater)
+        var popup: PopupWindow? = null
+
+        val statusView = TextView(this).apply {
+            text = statusSummary()
+            textSize = 13f
+            setTextColor(0xFF444444.toInt())
+            setPadding(0, 4, 0, 12)
+        }
+        popupBinding.togglesContainer.addView(statusView)
+
+        fun addTokenRow(labelRes: Int, token: String?, onUpdate: () -> Unit) {
+            val row = ItemStremioTokenRowBinding.inflate(layoutInflater, popupBinding.togglesContainer, true)
+            row.tokenNameText.setText(labelRes)
+            row.tokenValueText.text = token?.let { StremioPrefs.mask(it) }
+                ?: getString(R.string.stremio_token_unset)
+            row.tokenUpdateButton.setOnClickListener {
+                popup?.dismiss()
+                onUpdate()
             }
         }
+
+        addTokenRow(R.string.stremio_rd_token, prefs.rdToken) { promptRdToken() }
+        addTokenRow(R.string.stremio_jimaku_key, prefs.jimakuKey) { promptJimakuKey() }
+
+        popup = PopupWindow(
+            popupBinding.root,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            true,
+        ).apply { isOutsideTouchable = true }
+        popup.showAsDropDown(binding.settingsButton)
     }
 
     private fun startSync() {
         if (syncing) return
         syncing = true
-        Toast.makeText(this, "syncing…", Toast.LENGTH_SHORT).show()
         val existing = prefs.authKey
         if (existing != null) {
             fetchAndStore(existing)
@@ -93,7 +136,10 @@ class StremioConsoleActivity : AppCompatActivity() {
                     doneOnUiThread("link create failed: ${e.message?.take(140)}")
                     return@execute
                 }
-            runOnUiThread { showLinkDialog(created.first, created.second) }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                showLinkDialog(created.first, created.second)
+            }
         }
     }
 
@@ -158,15 +204,12 @@ class StremioConsoleActivity : AppCompatActivity() {
                     miningRepository.saveStremioWatchSnapshot(item.baseId, item.state, now)
                 }
                 prefs.lastSyncAt = now
+                val fresh = miningRepository.loadStremioLibrary()
                 runOnUiThread {
-                    rows.clear(); rows.addAll(miningRepository.loadStremioLibrary())
-                    adapter.notifyDataSetChanged()
-                    renderHeader()
                     syncing = false
-                    val shown = rows.size
-                    val addonNote = if (addons.isEmpty()) " (addons: kept cache)" else ""
-                    Toast.makeText(this, "synced: $shown titles, ${addons.size} addons$addonNote",
-                        Toast.LENGTH_LONG).show()
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    rows.clear(); rows.addAll(fresh)
+                    adapter.notifyDataSetChanged()
                 }
             } catch (e: Exception) {
                 doneOnUiThread("sync failed: ${e.message?.take(140)}")
@@ -177,8 +220,8 @@ class StremioConsoleActivity : AppCompatActivity() {
     private fun doneOnUiThread(message: String) {
         runOnUiThread {
             syncing = false
+            if (isFinishing || isDestroyed) return@runOnUiThread
             Toast.makeText(this, message, Toast.LENGTH_LONG).show()
-            renderHeader()
         }
     }
 
@@ -192,11 +235,9 @@ class StremioConsoleActivity : AppCompatActivity() {
             .setView(input)
             .setPositiveButton("Save") { _, _ ->
                 prefs.rdToken = input.text.toString().trim().takeIf { it.isNotEmpty() }
-                renderHeader()
             }
             .setNegativeButton("Clear") { _, _ ->
                 prefs.rdToken = null
-                renderHeader()
             }
             .show()
     }
@@ -215,13 +256,11 @@ class StremioConsoleActivity : AppCompatActivity() {
             .setView(input)
             .setPositiveButton("Save") { _, _ ->
                 prefs.jimakuKey = input.text.toString().trim().takeIf { it.isNotEmpty() }
-                renderHeader()
             }
             .setNegativeButton("Clear") { _, _ ->
                 prefs.jimakuKey = null
                 // clearing the secret must also drop cached entry ids? No: cache
                 // holds NO secrets (entry ids are public), it survives key changes.
-                renderHeader()
             }
             .show()
     }

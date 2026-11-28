@@ -43,6 +43,7 @@ class SentenceDetailActivity : AppCompatActivity() {
 
     private var photoId = -1L
     private var mediaId = -1L
+    private var cueId = -1L
     private var sentence = ""
     private var languageTag = LanguageTag.JAPANESE
     private var editorBusy = false
@@ -74,6 +75,7 @@ class SentenceDetailActivity : AppCompatActivity() {
 
         photoId = intent.getLongExtra(EXTRA_PHOTO_ID, -1L)
         mediaId = intent.getLongExtra(EXTRA_MEDIA_ID, -1L)
+        cueId = intent.getLongExtra(EXTRA_CUE_ID, -1L)
         sentence = intent.getStringExtra(EXTRA_SENTENCE).orEmpty()
         languageTag = runCatching {
             LanguageTag.valueOf(intent.getStringExtra(EXTRA_LANGUAGE_TAG) ?: LanguageTag.JAPANESE.name)
@@ -115,6 +117,7 @@ class SentenceDetailActivity : AppCompatActivity() {
         binding.playVideoAudioButton.setOnClickListener { toggleVideoAudio() }
         binding.saveVideoClipButton.setOnClickListener { toggleSaveVideoClip() }
         binding.adjustVideoMediaButton.setOnClickListener { showVideoAdjustDialog() }
+        binding.contextLinesButton.setOnClickListener { openSentenceContext() }
 
         loadPhoto()
         loadVideoMediaState()
@@ -123,6 +126,7 @@ class SentenceDetailActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         loadParsedWords()
+        UndoUi.maybeShow(binding.root, miningRepository) { loadParsedWords() }
     }
 
     /** Amend result (port from the word view pencil, user UI tweak 2026-11-13). */
@@ -460,7 +464,7 @@ class SentenceDetailActivity : AppCompatActivity() {
         ioExecutor.execute {
             val saved = miningRepository.getSavedVideoClip(mediaId, sentence)
                 ?.takeIf { it.hasValidFiles(appCtx) }
-            val ctx = miningRepository.findVideoCueContext(mediaId, sentence)
+            val ctx = miningRepository.findVideoCueContext(mediaId, sentence, cueId)
             val settings = ctx?.let { miningRepository.stremioSettingsFor(it.videoId, it.baseId) }
             val mediaPair: Pair<File, File>? = if (saved != null) {
                 saved.imageFile(appCtx) to saved.audioFile(appCtx)
@@ -479,6 +483,7 @@ class SentenceDetailActivity : AppCompatActivity() {
                 savedVideoClip = saved
                 currentSliceOffsetMs = saved?.offsetMs ?: settings?.offsetMs ?: 0
                 currentSliceAudioTrack = saved?.audioTrack ?: settings?.audioTrack
+                binding.contextLinesButton.visibility = if (ctx != null) View.VISIBLE else View.GONE
                 if (saved == null && ctx == null) {
                     bmp?.recycle()
                     return@runOnUiThread
@@ -501,6 +506,23 @@ class SentenceDetailActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    private fun openSentenceContext() {
+        val ctx = videoCueCtx ?: return
+        startActivity(
+            SentenceContextActivity.newIntent(
+                context = this,
+                mediaId = mediaId,
+                docId = ctx.docId,
+                videoId = ctx.videoId,
+                baseId = ctx.baseId,
+                sentence = sentence,
+                languageTag = languageTag,
+                cueId = cueId,
+                provenanceLabel = binding.provenanceLine.text?.toString().orEmpty(),
+            ),
+        )
     }
 
     private fun fetchVideoSlice(forceRefresh: Boolean) {
@@ -869,6 +891,7 @@ class SentenceDetailActivity : AppCompatActivity() {
         private const val EXTRA_SENTENCE = "extra_sentence"
         private const val EXTRA_LANGUAGE_TAG = "extra_language_tag"
         private const val EXTRA_MEDIA_ID = "extra_media_id"
+        private const val EXTRA_CUE_ID = "extra_cue_id"
 
         fun newIntent(
             context: Context,
@@ -876,11 +899,13 @@ class SentenceDetailActivity : AppCompatActivity() {
             sentence: String,
             languageTag: LanguageTag,
             mediaId: Long = -1L,
+            cueId: Long = -1L,
         ): Intent = Intent(context, SentenceDetailActivity::class.java).apply {
             putExtra(EXTRA_PHOTO_ID, photoId)
             putExtra(EXTRA_SENTENCE, sentence)
             putExtra(EXTRA_LANGUAGE_TAG, languageTag.name)
             putExtra(EXTRA_MEDIA_ID, mediaId)
+            putExtra(EXTRA_CUE_ID, cueId)
         }
     }
 }

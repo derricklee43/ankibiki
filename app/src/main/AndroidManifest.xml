@@ -79,6 +79,14 @@
             android:exported="false" />
 
         <activity
+            android:name=".StremioEpisodeTranscriptActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".SentenceContextActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".PhotoDetailActivity"
             android:exported="false" />
 

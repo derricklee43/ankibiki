@@ -8,4 +8,8 @@
         android:id="@+id/nav_mine"
         android:icon="@drawable/ic_tab_mine"
         android:title="@string/tab_mine" />
+    <item
+        android:id="@+id/nav_dictionary"
+        android:icon="@drawable/ic_tab_dictionary"
+        android:title="@string/tab_dictionary" />
 </menu>

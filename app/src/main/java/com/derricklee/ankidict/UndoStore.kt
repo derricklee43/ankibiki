@@ -179,6 +179,27 @@ internal fun MiningRepository.undoItemVisibility(languageTag: String, itemType: 
         arrayOf(languageTag, itemType, expression),
     ).use { c -> if (c.moveToFirst()) Pair(c.getString(0), c.getInt(1) != 0) else null }
 
+internal fun MiningRepository.undoItemFolderState(languageTag: String, itemType: String, expression: String): Pair<Boolean, Long?> =
+    readableDatabase.rawQuery(
+        "SELECT folder_id FROM extracted_items WHERE language_tag = ? AND item_type = ? AND expression = ?",
+        arrayOf(languageTag, itemType, expression),
+    ).use { c ->
+        if (!c.moveToFirst()) false to null
+        else true to (if (c.isNull(0)) null else c.getLong(0))
+    }
+
+internal fun MiningRepository.wordFolderExists(folderId: Long): Boolean =
+    readableDatabase.rawQuery(
+        "SELECT 1 FROM word_folders WHERE id = ? LIMIT 1",
+        arrayOf(folderId.toString()),
+    ).use { it.moveToFirst() }
+
+internal fun MiningRepository.wordFolderName(folderId: Long): String? =
+    readableDatabase.rawQuery(
+        "SELECT name FROM word_folders WHERE id = ? LIMIT 1",
+        arrayOf(folderId.toString()),
+    ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+
 internal fun MiningRepository.undoSentenceRanks(languageTag: String, itemType: String, expression: String): String? =
     readableDatabase.rawQuery(
         "SELECT sentence_ranks FROM extracted_items " +
@@ -319,6 +340,18 @@ internal fun MiningRepository.restoreItemVisibility(languageTag: String, itemTyp
             put("visibility_state", visibilityState)
             put("is_hidden", isHidden)
         },
+        "language_tag = ? AND item_type = ? AND expression = ?",
+        arrayOf(languageTag, itemType, expression),
+    )
+}
+
+internal fun MiningRepository.restoreItemFolderId(languageTag: String, itemType: String, expression: String, folderId: Long?) {
+    val values = ContentValues().apply {
+        if (folderId == null) putNull("folder_id") else put("folder_id", folderId)
+    }
+    writableDatabase.update(
+        "extracted_items",
+        values,
         "language_tag = ? AND item_type = ? AND expression = ?",
         arrayOf(languageTag, itemType, expression),
     )

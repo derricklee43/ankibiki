@@ -34,6 +34,10 @@ enum class UndoAction {
     // Retroactive reparse on user-word save (docs/user-dictionary-reparse-design.md,
     // RULED R1a-R7a): delta memento restoring deleted fragment rows + removing inserted rows.
     USER_WORD_REPARSE,
+    // Batch triage from the occurrences list (multiselect): one atomic undo entry per batch.
+    BATCH_OCCURRENCE_STATE,
+    BATCH_SET_ITEM_VISIBILITY,
+    BATCH_MOVE_TO_FOLDER,
 }
 
 /** One `item_occurrences` row captured exactly as stored (restore re-inserts with the SAME id). */

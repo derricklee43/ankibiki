@@ -142,13 +142,26 @@
                 android:textIsSelectable="true"
                 android:textSize="18sp" />
 
-            <!-- 3b. Sentence text editor (port from the word view pencil, user UI tweak
-                 2026-11-13): edits THIS sentence's text via amend + safe reprocess. -->
+            <!-- 3b. Sentence actions: surrounding-lines context (video), text editor (photo), delete. -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:gravity="end"
+                android:layout_marginTop="4dp"
+                android:gravity="end|center_vertical"
                 android:orientation="horizontal">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/contextLinesButton"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/sentence_context_button"
+                    android:visibility="gone" />
+
+                <View
+                    android:layout_width="0dp"
+                    android:layout_height="0dp"
+                    android:layout_weight="1" />
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/amendSentenceButton"

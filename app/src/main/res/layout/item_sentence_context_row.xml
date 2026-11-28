@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="?attr/selectableItemBackground"
+    android:gravity="top"
+    android:orientation="horizontal"
+    android:paddingVertical="10dp"
+    android:paddingEnd="8dp">
+
+    <View
+        android:id="@+id/anchorAccentBar"
+        android:layout_width="3dp"
+        android:layout_height="match_parent"
+        android:layout_marginEnd="6dp"
+        android:background="?attr/colorPrimary"
+        android:visibility="invisible" />
+
+    <TextView
+        android:id="@+id/timestampText"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginEnd="10dp"
+        android:fontFamily="monospace"
+        android:minWidth="46dp"
+        android:paddingTop="2dp"
+        android:textColor="#888888"
+        android:textSize="12sp" />
+
+    <TextView
+        android:id="@+id/sentenceText"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:lineSpacingExtra="2dp"
+        android:textSize="15sp" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/playAudioButton"
+        style="@style/Widget.Material3.Button.TextButton"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="4dp"
+        android:contentDescription="@string/play_audio"
+        android:insetTop="0dp"
+        android:insetBottom="0dp"
+        android:minWidth="36dp"
+        android:minHeight="36dp"
+        android:paddingHorizontal="8dp"
+        android:text="▶"
+        android:textSize="14sp"
+        android:visibility="gone" />
+
+</LinearLayout>

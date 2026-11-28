@@ -88,4 +88,46 @@ class UndoCodecTest {
         assertNull(legacyDecoded.occurrences.single().mediaId)
         assertEquals(7L, legacyDecoded.occurrences.single().id)
     }
+
+    @Test
+    fun batchActions_roundTripWithHostileExpressions() {
+        val stateBatch = UndoMemento(
+            action = UndoAction.BATCH_OCCURRENCE_STATE,
+            label = "2件を既読にしました",
+            header = listOf("SEEN"),
+            occurrences = listOf(
+                UndoOccRow(1L, "JAPANESE", "WORD", "海賊", 10L, "海賊王\tに\nなる", 100L, "UNSEEN", false, false, mediaId = 3L),
+                UndoOccRow(2L, "JAPANESE", "WORD", "冒険", 11L, "冒険だ。", 200L, "UNSEEN", false, true, mediaId = 4L),
+            ),
+        )
+        assertEquals(stateBatch, UndoMemento.decode(stateBatch.action, stateBatch.label, stateBatch.encode()))
+
+        val visBatch = UndoMemento(
+            action = UndoAction.BATCH_SET_ITEM_VISIBILITY,
+            label = "2件を非表示にしました",
+            header = listOf(
+                "HIDDEN",
+                "JAPANESE", "WORD", "海賊\t,\n改", "ACTIVE", "0",
+                "JAPANESE", "WORD", "仲間", "ARCHIVED", "1",
+            ),
+            occurrences = listOf(
+                UndoOccRow(5L, "JAPANESE", "WORD", "海賊\t,\n改", 10L, "文", 100L, "UNSEEN", false, false),
+            ),
+        )
+        assertEquals(visBatch, UndoMemento.decode(visBatch.action, visBatch.label, visBatch.encode()))
+
+        val folderBatch = UndoMemento(
+            action = UndoAction.BATCH_MOVE_TO_FOLDER,
+            label = "2件を「動詞」に移動しました",
+            header = listOf(
+                "7",
+                "JAPANESE", "WORD", "走る", "",
+                "JAPANESE", "WORD", "飛ぶ", "3",
+            ),
+            occurrences = listOf(
+                UndoOccRow(9L, "JAPANESE", "WORD", "走る", 10L, "走る。", 100L, "UNSEEN", false, false),
+            ),
+        )
+        assertEquals(folderBatch, UndoMemento.decode(folderBatch.action, folderBatch.label, folderBatch.encode()))
+    }
 }

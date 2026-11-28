@@ -142,4 +142,13 @@ class SubtitleParserTest {
         val cues = SubtitleParser.parse("a.srt", srt)
         assertEquals("竈門炭治郎です～！", cues[0].text)
     }
+
+    @Test
+    fun htmlEntitiesIncludingLrmAreDecodedAndStripped() {
+        val srt = "1\n00:00:01,000 --> 00:00:02,000\n" +
+            "珠世(たまよ)&lrm;様！ &amp; &quot;狭霧山&LRM;&rlm;&#8206;&#x200E;&quot;\n"
+        val cues = SubtitleParser.parse("a.srt", srt)
+        assertEquals(1, cues.size)
+        assertEquals("珠世(たまよ)様！ & \"狭霧山\"", cues[0].text)
+    }
 }

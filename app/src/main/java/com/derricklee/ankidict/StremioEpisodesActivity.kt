@@ -54,6 +54,15 @@ class StremioEpisodesActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityStremioEpisodesBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        val baseLeft = binding.root.paddingLeft
+        val baseTop = binding.root.paddingTop
+        val baseRight = binding.root.paddingRight
+        val baseBottom = binding.root.paddingBottom
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(binding.root) { v, insets ->
+            val i = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            v.setPadding(baseLeft + i.left, baseTop + i.top, baseRight + i.right, baseBottom + i.bottom)
+            insets
+        }
         miningRepository = MiningRepository(this)
         prefs = StremioPrefs(this)
         baseId = intent.getStringExtra("base_id").orEmpty()
@@ -496,6 +505,7 @@ class StremioEpisodesActivity : AppCompatActivity() {
             val check: CheckBox = row.findViewById(R.id.episodeCheck)
             val title: TextView = row.findViewById(R.id.episodeTitle)
             val status: TextView = row.findViewById(R.id.episodeStatus)
+            val openIndicator: TextView = row.findViewById(R.id.episodeOpenIndicator)
         }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = VH(
@@ -518,6 +528,8 @@ class StremioEpisodesActivity : AppCompatActivity() {
             holder.check.isChecked = row.selected
             holder.check.setOnCheckedChangeListener { _, checked -> row.selected = checked }
             val ledger = row.ledger
+            val minedDocId = ledger?.takeIf { it.status == StremioLedgerStatus.MINED }?.docId
+            holder.openIndicator.visibility = if (minedDocId != null) View.VISIBLE else View.GONE
             holder.status.text = when (ledger?.status) {
                 StremioLedgerStatus.MINED -> "mined ${ledger.cueCount} cues"
                 StremioLedgerStatus.FAILED -> "failed: ${ledger.error?.take(60)} (re-queueable)"
@@ -529,10 +541,25 @@ class StremioEpisodesActivity : AppCompatActivity() {
                 else -> ledger?.status.orEmpty()
             }
             holder.itemView.setOnClickListener {
-                // whole row toggles (user request 2026-11-26); the CheckBox consumes
-                // its own taps so no double-toggle, and the listener below keeps
-                // row.selected in sync whichever path flips it
-                holder.check.toggle()
+                // D1a (user ruling 2026-11-28): CheckBox toggles selection independently;
+                // tapping a mined row opens its chronological transcript view, while
+                // unmined rows still toggle selection on row tap.
+                if (minedDocId != null) {
+                    startActivity(
+                        StremioEpisodeTranscriptActivity.newIntent(
+                            context = this@StremioEpisodesActivity,
+                            videoId = ep.episodeId,
+                            baseId = baseId,
+                            docId = minedDocId,
+                            showName = showName,
+                            episodeTitle = ep.title,
+                            season = ep.season,
+                            episodeNumber = ep.episode,
+                        ),
+                    )
+                } else {
+                    holder.check.toggle()
+                }
             }
             holder.itemView.setOnLongClickListener {
                 showSettings(scopeKey = ep.episodeId)

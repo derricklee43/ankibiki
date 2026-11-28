@@ -396,6 +396,30 @@ class StremioConsoleInstrumentedTest {
         ).use { c -> assertTrue(c.moveToFirst()); assertEquals(1, c.getInt(0)) }
     }
 
+    @Test
+    fun cleanSubtitleBidiEntitiesFromCorpus_stripsLrmAndInvisibleControlsAcrossTables() {
+        val choice = SubtitleChoice("1", "jpn", "Show.S01E01.srt", "https://ex/1.srt", "a")
+        val doc = repo.createStremioDoc("tt888:1:1", "gen1", choice, "hashLrm", null, null, 1000L)
+        val dirty = "\u202A珠世(たまよ)&lrm;様！&#x200E;\u202C"
+        repo.replaceStremioCues(doc, listOf(SubtitleCue(1000L, 2000L, dirty)))
+        val ref = repo.getOrCreateMediaRef("video_cues", doc, "tt888:1:1")
+        repo.insertOccurrence(LanguageTag.JAPANESE, ItemType.WORD, "珠世", null, dirty, mediaId = ref)
+
+        val updated = repo.cleanSubtitleBidiEntitiesFromCorpus()
+        assertTrue("expected >= 2 cleaned rows, got $updated", updated >= 2)
+
+        assertEquals("珠世(たまよ)様！", repo.loadStremioCues(doc).single().text)
+        repo.readableDatabase.rawQuery(
+            "SELECT sentence FROM item_occurrences WHERE media_id = ?",
+            arrayOf(ref.toString()),
+        ).use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("珠世(たまよ)様！", c.getString(0))
+        }
+        // Idempotent second run changes 0 rows.
+        assertEquals(0, repo.cleanSubtitleBidiEntitiesFromCorpus())
+    }
+
     companion object {
         private const val TEST_DB_NAME = "mining_stremio_test.db"
     }

@@ -837,6 +837,76 @@ class MiningRepository(
         }
     }
 
+    /**
+     * Batch folder assignment (multiselect in occurrences list). Runs atomically in one
+     * transaction and records one [UndoAction.BATCH_MOVE_TO_FOLDER] memento so a single Undo
+     * restores every item's prior folder and flipped occurrences.
+     */
+    fun moveItemsToFolder(
+        items: Collection<CanonicalItemKey>,
+        folderId: Long?,
+    ): Int {
+        val distinct = items.distinct()
+        if (distinct.isEmpty()) return 0
+        return inTransaction {
+            if (folderId != null && !wordFolderExists(folderId)) return@inTransaction 0
+            val folderName = folderId?.let { wordFolderName(it) }
+            val header = mutableListOf(folderId?.toString().orEmpty())
+            val allCaptured = mutableListOf<UndoOccRow>()
+            var changedCount = 0
+            val db = writableDatabase
+            for (key in distinct) {
+                val (exists, oldFolderId) = undoItemFolderState(key.languageTag.name, key.itemType.name, key.expression)
+                if (!exists) continue
+                val captured = if (folderId != null) {
+                    undoItemOccurrenceIdsInState(
+                        key.languageTag.name, key.itemType.name, key.expression, OccurrenceState.UNSEEN.name,
+                    )
+                } else {
+                    emptyList()
+                }
+                if (oldFolderId == folderId && captured.isEmpty()) continue
+                val values = ContentValues().apply {
+                    if (folderId == null) putNull("folder_id") else put("folder_id", folderId)
+                }
+                db.update(
+                    "extracted_items", values,
+                    "language_tag = ? AND item_type = ? AND expression = ?",
+                    arrayOf(key.languageTag.name, key.itemType.name, key.expression),
+                )
+                if (folderId != null && captured.isNotEmpty()) {
+                    db.execSQL(
+                        """
+                        UPDATE item_occurrences SET state = 'SEEN'
+                        WHERE language_tag = ? AND item_type = ? AND expression = ? AND state = 'UNSEEN'
+                        """.trimIndent(),
+                        arrayOf(key.languageTag.name, key.itemType.name, key.expression),
+                    )
+                }
+                header.add(key.languageTag.name)
+                header.add(key.itemType.name)
+                header.add(key.expression)
+                header.add(oldFolderId?.toString().orEmpty())
+                allCaptured.addAll(captured)
+                changedCount++
+            }
+            if (changedCount > 0) {
+                val label = if (folderId != null && !folderName.isNullOrBlank()) {
+                    appContext.getString(R.string.undo_label_batch_move_folder, changedCount, folderName)
+                } else {
+                    appContext.getString(R.string.undo_label_batch_clear_folder, changedCount)
+                }
+                recordUndo(UndoMemento(
+                    UndoAction.BATCH_MOVE_TO_FOLDER,
+                    label,
+                    header,
+                    occurrences = allCaptured,
+                ))
+            }
+            changedCount
+        }
+    }
+
 
     // ---- Nameplate audit claims (v8; see createNameplateClaimsSchema for semantics) ----
 
@@ -1464,6 +1534,130 @@ class MiningRepository(
             ))
         }
     }
+
+    /**
+     * Marks multiple occurrences as `SEEN` (`既読`) in one transaction with one atomic undo entry.
+     * Already-SEEN rows are skipped; returns the count of updated rows.
+     */
+    fun markOccurrencesSeen(occurrenceIds: Collection<Long>): Int =
+        updateOccurrencesStateBatch(occurrenceIds, OccurrenceState.SEEN, R.string.undo_label_batch_seen)
+
+    /**
+     * Soft-deletes multiple occurrences (`削除`) in one transaction with one atomic undo entry.
+     * Already-DELETED rows are skipped; returns the count of updated rows.
+     */
+    fun deleteOccurrences(occurrenceIds: Collection<Long>): Int =
+        updateOccurrencesStateBatch(occurrenceIds, OccurrenceState.DELETED, R.string.undo_label_batch_deleted)
+
+    private fun updateOccurrencesStateBatch(
+        occurrenceIds: Collection<Long>,
+        targetState: OccurrenceState,
+        labelResId: Int,
+    ): Int {
+        val distinctIds = occurrenceIds.distinct()
+        if (distinctIds.isEmpty()) return 0
+        return inTransaction {
+            val captured = undoOccRowsByIds(distinctIds).filter { it.state != targetState.name }
+            if (captured.isEmpty()) return@inTransaction 0
+            val values = ContentValues().apply { put("state", targetState.name) }
+            for (chunk in captured.map { it.id }.chunked(500)) {
+                val placeholders = chunk.joinToString(",") { "?" }
+                writableDatabase.update(
+                    "item_occurrences",
+                    values,
+                    "id IN ($placeholders)",
+                    chunk.map { it.toString() }.toTypedArray(),
+                )
+            }
+            recordUndo(UndoMemento(
+                UndoAction.BATCH_OCCURRENCE_STATE,
+                appContext.getString(labelResId, captured.size),
+                listOf(targetState.name),
+                occurrences = captured,
+            ))
+            captured.size
+        }
+    }
+
+    /**
+     * Updates visibility for multiple canonical items in one transaction with one atomic undo entry.
+     * No-op items (already in the target visibility with no occurrences to flip) are skipped.
+     */
+    fun setItemsVisibility(
+        items: Collection<CanonicalItemKey>,
+        visibility: ItemVisibility,
+    ): Int {
+        val distinct = items.distinct()
+        if (distinct.isEmpty()) return 0
+        val isHiddenFlag = if (visibility == ItemVisibility.ACTIVE) 0 else 1
+        val targetHiddenBool = isHiddenFlag != 0
+        val flipFrom = if (visibility == ItemVisibility.ACTIVE) OccurrenceState.SEEN.name else OccurrenceState.UNSEEN.name
+        val flipTo = if (visibility == ItemVisibility.ACTIVE) OccurrenceState.UNSEEN.name else OccurrenceState.SEEN.name
+        return inTransaction {
+            val db = writableDatabase
+            val header = mutableListOf(visibility.name)
+            val allCaptured = mutableListOf<UndoOccRow>()
+            var changedCount = 0
+            for (key in distinct) {
+                val prior = undoItemVisibility(key.languageTag.name, key.itemType.name, key.expression) ?: continue
+                val captured = undoItemOccurrenceIdsInState(
+                    key.languageTag.name, key.itemType.name, key.expression, flipFrom,
+                )
+                if (prior.first == visibility.name && prior.second == targetHiddenBool && captured.isEmpty()) {
+                    continue
+                }
+                val itemValues = ContentValues().apply {
+                    put("is_hidden", isHiddenFlag)
+                    put("visibility_state", visibility.name)
+                }
+                db.update(
+                    "extracted_items",
+                    itemValues,
+                    "language_tag = ? AND item_type = ? AND expression = ?",
+                    arrayOf(key.languageTag.name, key.itemType.name, key.expression),
+                )
+                if (captured.isNotEmpty()) {
+                    val occValues = ContentValues().apply { put("state", flipTo) }
+                    db.update(
+                        "item_occurrences",
+                        occValues,
+                        "language_tag = ? AND item_type = ? AND expression = ? AND state = ?",
+                        arrayOf(key.languageTag.name, key.itemType.name, key.expression, flipFrom),
+                    )
+                }
+                header.add(key.languageTag.name)
+                header.add(key.itemType.name)
+                header.add(key.expression)
+                header.add(prior.first)
+                header.add(if (prior.second) "1" else "0")
+                allCaptured.addAll(captured)
+                changedCount++
+            }
+            if (changedCount > 0) {
+                val labelRes = when (visibility) {
+                    ItemVisibility.HIDDEN -> R.string.undo_label_batch_hidden
+                    ItemVisibility.ARCHIVED -> R.string.undo_label_batch_archived
+                    ItemVisibility.ACTIVE -> R.string.undo_label_batch_unhidden
+                }
+                recordUndo(UndoMemento(
+                    UndoAction.BATCH_SET_ITEM_VISIBILITY,
+                    appContext.getString(labelRes, changedCount),
+                    header,
+                    occurrences = allCaptured,
+                ))
+            }
+            changedCount
+        }
+    }
+
+    fun hideItems(items: Collection<CanonicalItemKey>): Int =
+        setItemsVisibility(items, ItemVisibility.HIDDEN)
+
+    fun archiveItems(items: Collection<CanonicalItemKey>): Int =
+        setItemsVisibility(items, ItemVisibility.ARCHIVED)
+
+    fun unhideItems(items: Collection<CanonicalItemKey>): Int =
+        setItemsVisibility(items, ItemVisibility.ACTIVE)
 
     fun upsertExtractedItem(
         languageTag: LanguageTag,

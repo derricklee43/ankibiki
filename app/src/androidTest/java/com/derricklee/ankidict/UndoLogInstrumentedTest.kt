@@ -356,6 +356,117 @@ class UndoLogInstrumentedTest {
         assertEquals(1, count)
     }
 
+    // ---- batch multiselect operations ----
+
+    @Test
+    fun batchMarkSeen_andDelete_undoAtomicallyWithSingleEntry() {
+        repo.upsertPhoto(photo(20L, text = "猫と犬。"))
+        val id1 = repo.insertOccurrence(LanguageTag.JAPANESE, ItemType.WORD, "猫", 20L, "猫と犬。")
+        val id2 = repo.insertOccurrence(LanguageTag.JAPANESE, ItemType.WORD, "犬", 20L, "猫と犬。")
+        val id3 = repo.insertOccurrence(LanguageTag.JAPANESE, ItemType.WORD, "鳥", 20L, "猫と犬。")
+        repo.markOccurrenceSeen(id3) // already SEEN before batch
+        // clear the setup undo entry
+        repo.deleteUndo(repo.latestUndo()!!.id)
+
+        val seenCount = repo.markOccurrencesSeen(listOf(id1, id2, id3))
+        assertEquals(2, seenCount)
+        assertEquals(OccurrenceState.SEEN.name, repo.undoOccState(id1))
+        assertEquals(OccurrenceState.SEEN.name, repo.undoOccState(id2))
+        assertEquals(UndoAction.BATCH_OCCURRENCE_STATE, repo.latestUndo()?.action)
+
+        // Undo restores id1 & id2 to UNSEEN in one step; id3 stays SEEN
+        assertEquals(UndoOutcome.UNDONE, UndoManager.undoLatest(repo))
+        assertEquals(OccurrenceState.UNSEEN.name, repo.undoOccState(id1))
+        assertEquals(OccurrenceState.UNSEEN.name, repo.undoOccState(id2))
+        assertEquals(OccurrenceState.SEEN.name, repo.undoOccState(id3))
+        assertNull(repo.latestUndo())
+
+        // Batch delete + stale guard
+        val delCount = repo.deleteOccurrences(listOf(id1, id2))
+        assertEquals(2, delCount)
+        assertEquals(OccurrenceState.DELETED.name, repo.undoOccState(id1))
+        assertEquals(OccurrenceState.DELETED.name, repo.undoOccState(id2))
+
+        // External change on id2 triggers stale guard without clobbering id1
+        repo.restoreOccurrenceState(id2, OccurrenceState.SEEN.name)
+        assertEquals(UndoOutcome.GUARD_FAILED, UndoManager.undoLatest(repo))
+        assertEquals(OccurrenceState.DELETED.name, repo.undoOccState(id1))
+
+        // Restore id2 to expected DELETED and undo succeeds
+        repo.restoreOccurrenceState(id2, OccurrenceState.DELETED.name)
+        assertEquals(UndoOutcome.UNDONE, UndoManager.undoLatest(repo))
+        assertEquals(OccurrenceState.UNSEEN.name, repo.undoOccState(id1))
+        assertEquals(OccurrenceState.UNSEEN.name, repo.undoOccState(id2))
+    }
+
+    @Test
+    fun batchHideArchiveUnhide_undoRestoresVisibilitiesAndOccurrences() {
+        repo.upsertPhoto(photo(21L, text = "海賊と仲間。"))
+        repo.upsertExtractedItem(LanguageTag.JAPANESE, ItemType.WORD, "海賊", "海賊", "かいぞく", "pirate")
+        repo.upsertExtractedItem(LanguageTag.JAPANESE, ItemType.WORD, "仲間", "仲間", "なかま", "companion")
+        val occ1 = repo.insertOccurrence(LanguageTag.JAPANESE, ItemType.WORD, "海賊", 21L, "海賊と仲間。")
+        val occ2 = repo.insertOccurrence(LanguageTag.JAPANESE, ItemType.WORD, "仲間", 21L, "海賊と仲間。")
+
+        val keys = listOf(
+            CanonicalItemKey(LanguageTag.JAPANESE, ItemType.WORD, "海賊"),
+            CanonicalItemKey(LanguageTag.JAPANESE, ItemType.WORD, "仲間"),
+        )
+        assertEquals(2, repo.hideItems(keys))
+        assertEquals("HIDDEN", repo.undoItemVisibility("JAPANESE", "WORD", "海賊")?.first)
+        assertEquals("HIDDEN", repo.undoItemVisibility("JAPANESE", "WORD", "仲間")?.first)
+        assertEquals(OccurrenceState.SEEN.name, repo.undoOccState(occ1))
+        assertEquals(OccurrenceState.SEEN.name, repo.undoOccState(occ2))
+
+        // No-op re-hide logs nothing
+        assertEquals(0, repo.hideItems(keys))
+
+        // Undo restores both items to ACTIVE and both occurrences to UNSEEN
+        assertEquals(UndoOutcome.UNDONE, UndoManager.undoLatest(repo))
+        assertEquals("ACTIVE", repo.undoItemVisibility("JAPANESE", "WORD", "海賊")?.first)
+        assertEquals("ACTIVE", repo.undoItemVisibility("JAPANESE", "WORD", "仲間")?.first)
+        assertEquals(OccurrenceState.UNSEEN.name, repo.undoOccState(occ1))
+        assertEquals(OccurrenceState.UNSEEN.name, repo.undoOccState(occ2))
+
+        // Archive then unhide, then undo unhide -> back to ARCHIVED
+        assertEquals(2, repo.archiveItems(keys))
+        assertEquals(2, repo.unhideItems(keys))
+        assertEquals("ACTIVE", repo.undoItemVisibility("JAPANESE", "WORD", "海賊")?.first)
+        assertEquals(OccurrenceState.UNSEEN.name, repo.undoOccState(occ1))
+        assertEquals(UndoOutcome.UNDONE, UndoManager.undoLatest(repo))
+        assertEquals("ARCHIVED", repo.undoItemVisibility("JAPANESE", "WORD", "海賊")?.first)
+        assertEquals(OccurrenceState.SEEN.name, repo.undoOccState(occ1))
+    }
+
+    @Test
+    fun batchMoveToFolder_undoRestoresPriorFoldersAndUnseenRows() {
+        repo.upsertPhoto(photo(22L, text = "走る飛ぶ。"))
+        repo.upsertExtractedItem(LanguageTag.JAPANESE, ItemType.WORD, "走る", "走る", "はしる", "run")
+        repo.upsertExtractedItem(LanguageTag.JAPANESE, ItemType.WORD, "飛ぶ", "飛ぶ", "とぶ", "fly")
+        val occ1 = repo.insertOccurrence(LanguageTag.JAPANESE, ItemType.WORD, "走る", 22L, "走る飛ぶ。")
+        val occ2 = repo.insertOccurrence(LanguageTag.JAPANESE, ItemType.WORD, "飛ぶ", 22L, "走る飛ぶ。")
+        val folderA = repo.createWordFolder("名詞", skipInbox = false)
+        val folderB = repo.createWordFolder("動詞", skipInbox = true)
+        repo.moveItemToFolder(LanguageTag.JAPANESE, ItemType.WORD, "飛ぶ", folderA)
+        // reset occ2 to UNSEEN to test flip
+        repo.restoreOccurrenceState(occ2, OccurrenceState.UNSEEN.name)
+
+        val keys = listOf(
+            CanonicalItemKey(LanguageTag.JAPANESE, ItemType.WORD, "走る"),
+            CanonicalItemKey(LanguageTag.JAPANESE, ItemType.WORD, "飛ぶ"),
+        )
+        assertEquals(2, repo.moveItemsToFolder(keys, folderB))
+        assertEquals(folderB, repo.undoItemFolderState("JAPANESE", "WORD", "走る").second)
+        assertEquals(folderB, repo.undoItemFolderState("JAPANESE", "WORD", "飛ぶ").second)
+        assertEquals(OccurrenceState.SEEN.name, repo.undoOccState(occ1))
+        assertEquals(OccurrenceState.SEEN.name, repo.undoOccState(occ2))
+
+        assertEquals(UndoOutcome.UNDONE, UndoManager.undoLatest(repo))
+        assertNull(repo.undoItemFolderState("JAPANESE", "WORD", "走る").second)
+        assertEquals(folderA, repo.undoItemFolderState("JAPANESE", "WORD", "飛ぶ").second)
+        assertEquals(OccurrenceState.UNSEEN.name, repo.undoOccState(occ1))
+        assertEquals(OccurrenceState.UNSEEN.name, repo.undoOccState(occ2))
+    }
+
     companion object {
         private const val DB_NAME = "mining_undo_test.db"
         private const val MIG_DB = "test_mig_v10_undo.db"
