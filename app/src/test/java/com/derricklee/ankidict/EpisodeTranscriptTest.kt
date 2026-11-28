@@ -19,10 +19,10 @@ class EpisodeTranscriptTest {
     @Test
     fun filterLines_combinesChipFilterAndSearchPreservingChronologicalOrder() {
         val lines = listOf(
-            EpisodeTranscriptLine(1L, 1_000L, 2_000L, "はい", unseenWordCount = 0, hasSavedClip = false),
-            EpisodeTranscriptLine(2L, 5_000L, 7_000L, "海賊王に俺はなる", unseenWordCount = 2, hasSavedClip = false),
-            EpisodeTranscriptLine(3L, 10_000L, 12_000L, "海賊の冒険だ", unseenWordCount = 0, hasSavedClip = true),
-            EpisodeTranscriptLine(4L, 15_000L, 17_000L, "仲間と走る", unseenWordCount = 1, hasSavedClip = true),
+            EpisodeTranscriptLine(1L, 1_000L, 2_000L, "はい", unseenWordCount = 0, liveWordCount = 0, hasSavedClip = false, hasCachedClip = false),
+            EpisodeTranscriptLine(2L, 5_000L, 7_000L, "海賊王に俺はなる", unseenWordCount = 2, liveWordCount = 3, hasSavedClip = false, hasCachedClip = true),
+            EpisodeTranscriptLine(3L, 10_000L, 12_000L, "海賊の冒険だ", unseenWordCount = 0, liveWordCount = 2, hasSavedClip = true, hasCachedClip = false),
+            EpisodeTranscriptLine(4L, 15_000L, 17_000L, "仲間と走る", unseenWordCount = 1, liveWordCount = 1, hasSavedClip = true, hasCachedClip = true),
         )
 
         assertEquals(
@@ -32,6 +32,14 @@ class EpisodeTranscriptTest {
         assertEquals(
             listOf(2L, 4L),
             EpisodeTranscript.filterLines(lines, EpisodeTranscriptFilter.HAS_UNSEEN, "").map { it.cueId },
+        )
+        assertEquals(
+            listOf(2L, 3L, 4L),
+            EpisodeTranscript.filterLines(lines, EpisodeTranscriptFilter.MINED, "").map { it.cueId },
+        )
+        assertEquals(
+            listOf(2L, 4L),
+            EpisodeTranscript.filterLines(lines, EpisodeTranscriptFilter.CACHED_CLIPS, "").map { it.cueId },
         )
         assertEquals(
             listOf(3L, 4L),
@@ -44,6 +52,10 @@ class EpisodeTranscriptTest {
         assertEquals(
             listOf(2L),
             EpisodeTranscript.filterLines(lines, EpisodeTranscriptFilter.HAS_UNSEEN, "海賊").map { it.cueId },
+        )
+        assertEquals(
+            listOf(2L),
+            EpisodeTranscript.filterLines(lines, EpisodeTranscriptFilter.CACHED_CLIPS, "海賊").map { it.cueId },
         )
         assertEquals(
             listOf(3L),

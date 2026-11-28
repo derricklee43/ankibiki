@@ -97,7 +97,8 @@ class StremioClient(
                             ?: s.optString("video_id").takeIf { it.isNotEmpty() },
                         timeOffset = s.optLong("timeOffset", s.optLong("time_offset", 0L)),
                         duration = s.optLong("duration", 0L),
-                        lastWatched = s.optString("lastWatched").takeIf { it.isNotEmpty() },
+                        lastWatched = s.optString("lastWatched").takeIf { it.isNotEmpty() }
+                            ?: s.optString("last_watched").takeIf { it.isNotEmpty() },
                         timesWatched = s.optInt("timesWatched", 0),
                         flaggedWatched = s.optInt("flaggedWatched", 0),
                         watchedBlob = s.optString("watched").takeIf { it.isNotEmpty() },

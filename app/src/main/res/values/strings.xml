@@ -351,10 +351,16 @@
     <string name="gallery_section_video_clips">保存した動画クリップ (%1$d)</string>
     <string name="gallery_section_photos">写真 (%1$d)</string>
     <string name="video_clip_badge">▶ 動画</string>
+    <string name="recent_video_clips_title">最近の動画クリップ</string>
+    <string name="all_video_clips_title">すべての動画クリップ</string>
+    <string name="no_video_clips">動画クリップがありません</string>
+    <string name="stremio_library_title">ライブラリ</string>
     <!-- Episode chronological transcript view (Phase 1, docs/episode-transcript-view-design.md) -->
     <string name="hint_search_episode_lines">文を検索…</string>
     <string name="filter_transcript_all">すべて</string>
     <string name="filter_transcript_unseen">未読あり</string>
+    <string name="filter_transcript_mined">採掘済み</string>
+    <string name="filter_transcript_cached">キャッシュ済み</string>
     <string name="filter_transcript_saved">保存済み</string>
     <string name="episode_transcript_line_count">%1$d行</string>
     <string name="episode_transcript_filtered_count">%1$d / %2$d行</string>

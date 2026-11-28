@@ -7,6 +7,8 @@ import java.util.Locale
 enum class EpisodeTranscriptFilter {
     ALL,
     HAS_UNSEEN,
+    MINED,
+    CACHED_CLIPS,
     SAVED_CLIPS,
 }
 
@@ -20,6 +22,7 @@ data class EpisodeTranscriptLine(
     val liveWordCount: Int = 0,
     val deletedWordCount: Int = 0,
     val hasSavedClip: Boolean = false,
+    val hasCachedClip: Boolean = false,
     /** Absolute path to a ready local `.m4a` clip (saved permanently or cached on disk), if present. */
     val audioFilePath: String? = null,
 )
@@ -71,6 +74,8 @@ object EpisodeTranscript {
             val passesChip = when (filter) {
                 EpisodeTranscriptFilter.ALL -> true
                 EpisodeTranscriptFilter.HAS_UNSEEN -> line.unseenWordCount > 0
+                EpisodeTranscriptFilter.MINED -> line.liveWordCount > 0
+                EpisodeTranscriptFilter.CACHED_CLIPS -> line.hasCachedClip
                 EpisodeTranscriptFilter.SAVED_CLIPS -> line.hasSavedClip
             }
             passesChip && (needle.isEmpty() || line.text.contains(needle, ignoreCase = true))
@@ -150,6 +155,20 @@ object EpisodeTranscript {
         )
     }
 
+    /** Returns the cached audio file for this cue if present and non-empty in [cachedAudioByName]. */
+    fun findCachedCueAudio(
+        docId: Long,
+        startMs: Long,
+        endMs: Long,
+        cachedAudioByName: Map<String, File>,
+        audioTrack: Int?,
+        offsetMs: Int,
+    ): File? {
+        val expectedName = "${SliceDiskCache.cachePrefix(docId, startMs, endMs, audioTrack, offsetMs)}.m4a"
+        val cached = cachedAudioByName[expectedName]
+        return if (cached != null && cached.isFile && cached.length() > 0L) cached else null
+    }
+
     /**
      * Resolves a ready local audio file path for a cue without hitting the network:
      * permanently saved clip wins over disk-cached slice (matching SentenceDetailActivity).
@@ -166,11 +185,6 @@ object EpisodeTranscript {
         if (savedAudioFile != null && savedAudioFile.isFile && savedAudioFile.length() > 0L) {
             return savedAudioFile.absolutePath
         }
-        val expectedName = "${SliceDiskCache.cachePrefix(docId, startMs, endMs, audioTrack, offsetMs)}.m4a"
-        val cached = cachedAudioByName[expectedName]
-        if (cached != null && cached.isFile && cached.length() > 0L) {
-            return cached.absolutePath
-        }
-        return null
+        return findCachedCueAudio(docId, startMs, endMs, cachedAudioByName, audioTrack, offsetMs)?.absolutePath
     }
 }

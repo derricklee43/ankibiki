@@ -136,6 +136,8 @@ class StremioEpisodeTranscriptActivity : AppCompatActivity() {
     private fun currentFilter(): EpisodeTranscriptFilter =
         when (binding.transcriptFilterChipGroup.checkedChipId) {
             R.id.filterUnseenChip -> EpisodeTranscriptFilter.HAS_UNSEEN
+            R.id.filterMinedChip -> EpisodeTranscriptFilter.MINED
+            R.id.filterCachedChip -> EpisodeTranscriptFilter.CACHED_CLIPS
             R.id.filterSavedChip -> EpisodeTranscriptFilter.SAVED_CLIPS
             else -> EpisodeTranscriptFilter.ALL
         }

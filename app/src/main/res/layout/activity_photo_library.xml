@@ -64,13 +64,6 @@
                 android:text="@string/filter_unseen" />
 
             <com.google.android.material.chip.Chip
-                android:id="@+id/filterVideoChip"
-                style="@style/Widget.MaterialComponents.Chip.Filter"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="@string/filter_video_clips" />
-
-            <com.google.android.material.chip.Chip
                 android:id="@+id/filterGoldChip"
                 style="@style/Widget.MaterialComponents.Chip.Filter"
                 android:layout_width="wrap_content"

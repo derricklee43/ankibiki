@@ -191,4 +191,38 @@ class StremioClientParseTest {
         assertEquals("torrentio", addons.firstSubtitleAddon()?.addonId)
         assertEquals("opensubs", addons.firstMetaAddon()?.addonId)
     }
+
+    @Test
+    fun sortStremioLibraryByLastWatched_putsRecentFirstAndEpochOrNullAlphabeticallyBelow() {
+        fun item(id: String, name: String, lastWatched: String?) = StremioLibraryItem(
+            baseId = id,
+            type = "series",
+            name = name,
+            poster = null,
+            state = StremioItemState(null, 0L, 0L, lastWatched, 0, 0, null),
+        )
+
+        val sorted = sortStremioLibraryByLastWatched(
+            listOf(
+                item("tt1", "Zebra", null),
+                item("tt2", "Older Show", "2026-11-20T10:00:00.000Z"),
+                item("tt3", "Alpha", "1970-01-01T00:00:00.000Z"),
+                item("tt4", "Newest Show", "2026-11-28T08:00:00.000Z"),
+                item("tt5", "Mid Show", "2026-11-25T15:30:00.000Z"),
+            ),
+        )
+        assertEquals(
+            listOf("tt4", "tt5", "tt2", "tt3", "tt1"),
+            sorted.map { it.baseId },
+        )
+    }
+
+    @Test
+    fun posterStorageFileName_isSafeAndDeterministic() {
+        assertEquals("poster_tt9335498.webp", StremioPosterStorage.fileNameFor("tt9335498"))
+        val special1 = StremioPosterStorage.fileNameFor("kitsu:12345/foo")
+        val special2 = StremioPosterStorage.fileNameFor("kitsu:12345/foo")
+        assertEquals(special1, special2)
+        assertTrue(special1.matches(Regex("poster_[0-9a-f]{16}\\.webp")))
+    }
 }

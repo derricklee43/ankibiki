@@ -51,6 +51,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var adapter: SearchResultAdapter
 
     private lateinit var recentPhotosAdapter: PhotoThumbnailAdapter
+    private lateinit var recentVideoClipsAdapter: VideoClipThumbnailAdapter
     private lateinit var recentWordsAdapter: ExtractedOccurrenceAdapter
     private lateinit var recentGrammarAdapter: ExtractedOccurrenceAdapter
     private lateinit var dictWordsAdapter: WordDefinitionAdapter
@@ -226,6 +227,25 @@ class MainActivity : AppCompatActivity() {
         }
         binding.recentPhotosRecyclerView.layoutManager = GridLayoutManager(this, PREVIEW_ROW_LIMIT)
         binding.recentPhotosRecyclerView.adapter = recentPhotosAdapter
+
+        recentVideoClipsAdapter = VideoClipThumbnailAdapter { clip ->
+            startActivity(
+                SentenceDetailActivity.newIntent(
+                    context = this,
+                    photoId = -1L,
+                    sentence = clip.sentence,
+                    languageTag = clip.languageTag,
+                    mediaId = clip.mediaId,
+                ),
+            )
+        }
+        binding.recentVideoClipsRecyclerView.layoutManager = GridLayoutManager(this, PREVIEW_ROW_LIMIT)
+        binding.recentVideoClipsRecyclerView.adapter = recentVideoClipsAdapter
+        val openStremioConsole = View.OnClickListener {
+            startActivity(Intent(this, StremioConsoleActivity::class.java))
+        }
+        binding.stremioConsoleCard.setOnClickListener(openStremioConsole)
+        binding.openStremioConsoleButton.setOnClickListener(openStremioConsole)
 
         recentWordsAdapter = ExtractedOccurrenceAdapter { row ->
             openFullListAndDetail(row)
@@ -409,8 +429,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshMiningDashboard() {
+        val appCtx = applicationContext
         miningExecutor.execute {
             val recentPhotos = miningRepository.getRecentPhotos(limit = PREVIEW_ROW_LIMIT)
+            val recentVideoClips = miningRepository.getSavedVideoClipsFiltered()
+                .filter { it.hasValidFiles(appCtx) }
+                .take(PREVIEW_ROW_LIMIT)
             val recentWords = miningRepository.getActiveOccurrences(
                 OccurrenceQuery(
                     languageTag = LanguageTag.JAPANESE,
@@ -435,6 +459,10 @@ class MainActivity : AppCompatActivity() {
                 recentPhotosAdapter.submitList(recentPhotos)
                 binding.emptyRecentPhotosText.visibility =
                     if (recentPhotos.isEmpty()) View.VISIBLE else View.GONE
+
+                recentVideoClipsAdapter.submitList(recentVideoClips)
+                binding.emptyRecentVideoClipsText.visibility =
+                    if (recentVideoClips.isEmpty()) View.VISIBLE else View.GONE
 
                 recentWordsAdapter.submitList(recentWords)
                 binding.emptyRecentWordsText.visibility =
@@ -534,13 +562,6 @@ class MainActivity : AppCompatActivity() {
         historyRow.root.setOnClickListener {
             recoveryPopup?.dismiss()
             startActivity(Intent(this, UndoHistoryActivity::class.java))
-        }
-        // stremio mining console (docs/stremio-mining-console-design.md, user go 2026-11-23)
-        val stremioRow = ItemSettingsActionBinding.inflate(layoutInflater, popupBinding.togglesContainer, true)
-        stremioRow.actionLabel.setText(R.string.stremio_console_entry)
-        stremioRow.root.setOnClickListener {
-            recoveryPopup?.dismiss()
-            startActivity(Intent(this, StremioConsoleActivity::class.java))
         }
         // a11y capture health (roadmap D1): read-only status row — a silent WebView
         // selection-capture regression must surface here, not as an "app is broken" debug day

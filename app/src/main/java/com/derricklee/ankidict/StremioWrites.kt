@@ -42,9 +42,42 @@ object StremioLedgerStatus {
     const val FAILED = "failed"
 }
 
+/**
+ * Normalizes a Stremio `state.lastWatched` ISO-8601 UTC string for sorting.
+ * Blank strings and the 1970-01-01 Unix-epoch sentinel (used by Stremio for unwatched items)
+ * normalize to `null` so unwatched items sort below watched items.
+ */
+internal fun normalizeLastWatched(raw: String?): String? {
+    val trimmed = raw?.trim().orEmpty()
+    if (trimmed.isEmpty() || trimmed.startsWith("1970-01-01")) return null
+    return trimmed
+}
+
+/**
+ * Sorts Stremio library items by `lastWatched` descending (most recently watched first),
+ * with unwatched items below sorted alphabetically by name.
+ */
+fun sortStremioLibraryByLastWatched(items: List<StremioLibraryItem>): List<StremioLibraryItem> =
+    items.sortedWith(
+        Comparator { a, b ->
+            val la = normalizeLastWatched(a.state?.lastWatched)
+            val lb = normalizeLastWatched(b.state?.lastWatched)
+            when {
+                la != null && lb != null -> {
+                    val cmp = lb.compareTo(la) // ISO-8601 UTC descending
+                    if (cmp != 0) cmp else a.name.compareTo(b.name, ignoreCase = true)
+                }
+                la != null -> -1
+                lb != null -> 1
+                else -> a.name.compareTo(b.name, ignoreCase = true)
+            }
+        },
+    )
+
 /** Replace the local mirror of the cloud library (refresh = full replace, it is a cache). */
 fun MiningRepository.replaceStremioLibrary(items: List<StremioLibraryItem>, now: Long) {
     val db = writableDatabase
+    addColumnIfMissing(db, "stremio_library", "last_watched", "TEXT")
     db.beginTransaction()
     try {
         db.delete("stremio_library", null, null)
@@ -62,6 +95,7 @@ fun MiningRepository.replaceStremioLibrary(items: List<StremioLibraryItem>, now:
                     put("duration", item.state?.duration ?: 0L)
                     put("watched_blob", item.state?.watchedBlob)
                     put("times_watched", item.state?.timesWatched ?: 0)
+                    put("last_watched", normalizeLastWatched(item.state?.lastWatched))
                     put("last_seen", now)
                 },
             )
@@ -72,12 +106,19 @@ fun MiningRepository.replaceStremioLibrary(items: List<StremioLibraryItem>, now:
     }
 }
 
-fun MiningRepository.loadStremioLibrary(): List<StremioLibraryItem> =
-    readableDatabase.rawQuery(
-        "SELECT base_id, name, type, poster, video_id, time_offset, duration, watched_blob," +
-        " times_watched FROM stremio_library ORDER BY name",
+fun MiningRepository.loadStremioLibrary(): List<StremioLibraryItem> {
+    val hasLastWatched = readableDatabase.rawQuery(
+        "SELECT 1 FROM pragma_table_info('stremio_library') WHERE name = 'last_watched'",
         null,
-    ).use { c ->
+    ).use { it.moveToFirst() }
+    val sql = if (hasLastWatched) {
+        "SELECT base_id, name, type, poster, video_id, time_offset, duration, watched_blob," +
+            " times_watched, last_watched FROM stremio_library"
+    } else {
+        "SELECT base_id, name, type, poster, video_id, time_offset, duration, watched_blob," +
+            " times_watched, NULL FROM stremio_library"
+    }
+    return readableDatabase.rawQuery(sql, null).use { c ->
         val out = ArrayList<StremioLibraryItem>()
         while (c.moveToNext()) {
             out += StremioLibraryItem(
@@ -89,15 +130,16 @@ fun MiningRepository.loadStremioLibrary(): List<StremioLibraryItem> =
                     videoId = c.getStringOrNull(4),
                     timeOffset = c.getLong(5),
                     duration = c.getLong(6),
-                    lastWatched = null,
+                    lastWatched = c.getStringOrNull(9),
                     timesWatched = c.getInt(8),
                     flaggedWatched = 0,
                     watchedBlob = c.getStringOrNull(7),
                 ),
             )
         }
-        out.sortedBy { it.name }
+        sortStremioLibraryByLastWatched(out)
     }
+}
 
 fun MiningRepository.replaceStremioAddons(addons: List<StremioAddon>, now: Long) {
     val db = writableDatabase
@@ -631,6 +673,18 @@ fun MiningRepository.loadEpisodeTranscript(
             } else {
                 null
             }
+            val cachedFile = if (context != null) {
+                EpisodeTranscript.findCachedCueAudio(
+                    docId = docId,
+                    startMs = startMs,
+                    endMs = endMs,
+                    cachedAudioByName = cachedAudioByName,
+                    audioTrack = settings.audioTrack,
+                    offsetMs = settings.offsetMs,
+                )
+            } else {
+                null
+            }
             val audioPath = if (context != null) {
                 EpisodeTranscript.resolveCueAudioPath(
                     docId = docId,
@@ -654,6 +708,7 @@ fun MiningRepository.loadEpisodeTranscript(
                     liveWordCount = stats?.second ?: 0,
                     deletedWordCount = stats?.third ?: 0,
                     hasSavedClip = text in savedAudioFileNames,
+                    hasCachedClip = cachedFile != null,
                     audioFilePath = audioPath,
                 ),
             )

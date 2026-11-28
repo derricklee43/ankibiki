@@ -1,7 +1,6 @@
 package com.derricklee.ankidict
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.view.View
@@ -26,46 +25,26 @@ class PhotoLibraryActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         miningRepository = MiningRepository(this)
-        adapter = PhotoLibraryAdapter(
-            onPhotoClick = { photo ->
-                val allIds = currentPhotos.map { it.mediaStoreId }.toLongArray()
-                startActivity(
-                    PhotoDetailActivity.newIntent(
-                        context = this,
-                        mediaStoreId = photo.mediaStoreId,
-                        contentUri = photo.contentUri,
-                        dateAdded = photo.dateAdded,
-                        photoIds = allIds,
-                    ),
-                )
-            },
-            onVideoClipClick = { clip ->
-                startActivity(
-                    SentenceDetailActivity.newIntent(
-                        context = this,
-                        photoId = -1L,
-                        sentence = clip.sentence,
-                        languageTag = clip.languageTag,
-                        mediaId = clip.mediaId,
-                    ),
-                )
-            },
-        )
-
-        val gridLayoutManager = GridLayoutManager(this, 3).apply {
-            spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
-                override fun getSpanSize(position: Int): Int =
-                    if (adapter.isFullSpan(position)) 3 else 1
-            }
+        adapter = PhotoLibraryAdapter { photo ->
+            val allIds = currentPhotos.map { it.mediaStoreId }.toLongArray()
+            startActivity(
+                PhotoDetailActivity.newIntent(
+                    context = this,
+                    mediaStoreId = photo.mediaStoreId,
+                    contentUri = photo.contentUri,
+                    dateAdded = photo.dateAdded,
+                    photoIds = allIds,
+                ),
+            )
         }
-        binding.photosGrid.layoutManager = gridLayoutManager
+
+        binding.photosGrid.layoutManager = GridLayoutManager(this, 3)
         binding.photosGrid.adapter = adapter
 
         binding.backButton.setOnClickListener { finish() }
 
-        // library filters (roadmap B3 + v17 video clips): each facet toggle re-queries the grid
+        // library filters (roadmap B3): each facet toggle re-queries the photo grid
         binding.filterUnseenChip.setOnCheckedChangeListener { _, _ -> loadPhotos() }
-        binding.filterVideoChip.setOnCheckedChangeListener { _, _ -> loadPhotos() }
         binding.filterGoldChip.setOnCheckedChangeListener { _, _ -> loadPhotos() }
         binding.filterFlagChip.setOnCheckedChangeListener { _, _ -> loadPhotos() }
         binding.filterJapaneseChip.setOnCheckedChangeListener { _, _ -> loadPhotos() }
@@ -118,45 +97,23 @@ class PhotoLibraryActivity : AppCompatActivity() {
         // library facets scope the mined corpus; camera roll shows un-mined media — no chip row there
         binding.filterChipScroll.visibility = if (showFullCameraRoll) View.GONE else View.VISIBLE
         val unseen = binding.filterUnseenChip.isChecked
-        val videoOnly = binding.filterVideoChip.isChecked
         val gold = binding.filterGoldChip.isChecked
         val flagged = binding.filterFlagChip.isChecked
         val tags = buildSet {
             if (binding.filterJapaneseChip.isChecked) add(LanguageTag.JAPANESE)
             if (binding.filterChineseChip.isChecked) add(LanguageTag.CHINESE)
         }
-        val appCtx = applicationContext
         ioExecutor.execute {
-            val photos: List<ScrapedPhoto>
-            val clips: List<SavedVideoClip>
-            if (showFullCameraRoll) {
-                photos = miningRepository.getCameraRollPhotos()
-                clips = emptyList()
+            val photos = if (showFullCameraRoll) {
+                miningRepository.getCameraRollPhotos()
             } else {
-                photos = if (videoOnly) {
-                    emptyList()
-                } else {
-                    miningRepository.getScrapedPhotosFiltered(unseen, gold, tags, flagged)
-                }
-                clips = if (gold || flagged) {
-                    emptyList()
-                } else {
-                    miningRepository.getSavedVideoClipsFiltered(unseen, tags)
-                        .filter { it.hasValidFiles(appCtx) }
-                }
+                miningRepository.getScrapedPhotosFiltered(unseen, gold, tags, flagged)
             }
-            val rows = buildGalleryRows(
-                photos = photos,
-                clips = clips,
-                videoOnly = !showFullCameraRoll && videoOnly,
-                videoSectionTitle = { count -> getString(R.string.gallery_section_video_clips, count) },
-                photoSectionTitle = { count -> getString(R.string.gallery_section_photos, count) },
-            )
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 currentPhotos = photos
-                adapter.submitList(rows)
-                binding.emptyPhotosText.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
+                adapter.submitList(photos)
+                binding.emptyPhotosText.visibility = if (photos.isEmpty()) View.VISIBLE else View.GONE
             }
         }
     }

@@ -2,17 +2,21 @@ package com.derricklee.ankidict
 
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.PopupWindow
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.derricklee.ankidict.databinding.ActivityStremioConsoleBinding
@@ -32,6 +36,7 @@ class StremioConsoleActivity : AppCompatActivity() {
     private lateinit var client: StremioClient
     private var rows = ArrayList<StremioLibraryItem>()
     private lateinit var adapter: ConsoleAdapter
+    private lateinit var recentClipsAdapter: VideoClipThumbnailAdapter
     @Volatile private var syncing = false
     @Volatile private var linkDialogCancelled = false
     private var linkDialog: AlertDialog? = null
@@ -54,8 +59,25 @@ class StremioConsoleActivity : AppCompatActivity() {
         client = StremioClient(UrlStremioTransport())
 
         adapter = ConsoleAdapter()
-        binding.consoleList.layoutManager = LinearLayoutManager(this)
+        binding.consoleList.layoutManager = GridLayoutManager(this, LIBRARY_GRID_COLUMNS)
         binding.consoleList.adapter = adapter
+
+        recentClipsAdapter = VideoClipThumbnailAdapter { clip ->
+            startActivity(
+                SentenceDetailActivity.newIntent(
+                    context = this,
+                    photoId = -1L,
+                    sentence = clip.sentence,
+                    languageTag = clip.languageTag,
+                    mediaId = clip.mediaId,
+                ),
+            )
+        }
+        binding.recentClipsRecyclerView.layoutManager = GridLayoutManager(this, RECENT_CLIPS_LIMIT)
+        binding.recentClipsRecyclerView.adapter = recentClipsAdapter
+        binding.seeAllClipsButton.setOnClickListener {
+            startActivity(Intent(this, VideoClipLibraryActivity::class.java))
+        }
 
         binding.backButton.setOnClickListener { finish() }
         binding.settingsButton.setOnClickListener { showSettingsMenu() }
@@ -67,6 +89,30 @@ class StremioConsoleActivity : AppCompatActivity() {
             }
         }
         startSync()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        loadRecentClips()
+    }
+
+    override fun onDestroy() {
+        miningRepository.close()
+        super.onDestroy()
+    }
+
+    private fun loadRecentClips() {
+        val appCtx = applicationContext
+        AppIo.io.execute {
+            val clips = miningRepository.getSavedVideoClipsFiltered()
+                .filter { it.hasValidFiles(appCtx) }
+                .take(RECENT_CLIPS_LIMIT)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                recentClipsAdapter.submitList(clips)
+                binding.emptyRecentClipsText.visibility = if (clips.isEmpty()) View.VISIBLE else View.GONE
+            }
+        }
     }
 
     private fun statusSummary(): String {
@@ -266,9 +312,13 @@ class StremioConsoleActivity : AppCompatActivity() {
     }
 
     private inner class ConsoleAdapter : RecyclerView.Adapter<ConsoleAdapter.VH>() {
+        private val mainHandler = Handler(Looper.getMainLooper())
+
         inner class VH(row: View) : RecyclerView.ViewHolder(row) {
+            val poster: ImageView = row.findViewById(R.id.posterImage)
             val title: TextView = row.findViewById(R.id.stremioRowTitle)
             val meta: TextView = row.findViewById(R.id.stremioRowMeta)
+            var boundBaseId: String = ""
         }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = VH(
@@ -280,13 +330,32 @@ class StremioConsoleActivity : AppCompatActivity() {
 
         override fun onBindViewHolder(holder: VH, position: Int) {
             val item = rows[position]
+            holder.boundBaseId = item.baseId
             holder.title.text = item.name
             val state = item.state
-            val resume = if (state != null && state.timeOffset > 1) " · resume @ ${fmtOffset(state.timeOffset)}" else ""
-            val watched = if ((state?.timesWatched ?: 0) > 0 ||
-                (state?.flaggedWatched ?: 0) > 0) " · watched-mark" else ""
-            holder.meta.text = "${item.type}$resume$watched" +
-                (if (state?.videoId != null) " · active ${state.videoId}" else "")
+            val epTag = state?.videoId?.let { AddonResources.regexEpisodeRef(it) }
+                ?.let { "S${it.season}E${it.episode}" }
+            val resume = if (state != null && state.timeOffset > 1) fmtOffset(state.timeOffset) else null
+            holder.meta.text = listOfNotNull(epTag ?: item.type, resume).joinToString(" · ")
+
+            val cached = StremioPosterCache.getMemoryCached(item.baseId)
+            if (cached != null) {
+                holder.poster.setImageBitmap(cached)
+            } else {
+                holder.poster.setImageDrawable(null)
+                val appCtx = applicationContext
+                val baseId = item.baseId
+                val posterUrl = item.poster
+                AppIo.thumbnails.execute {
+                    val bmp = StremioPosterCache.loadOrDownload(appCtx, baseId, posterUrl)
+                    mainHandler.post {
+                        if (holder.boundBaseId == baseId) {
+                            holder.poster.setImageBitmap(bmp)
+                        }
+                    }
+                }
+            }
+
             holder.itemView.setOnClickListener {
                 startActivity(Intent(this@StremioConsoleActivity, StremioEpisodesActivity::class.java).apply {
                     putExtra("base_id", item.baseId)
@@ -301,5 +370,10 @@ class StremioConsoleActivity : AppCompatActivity() {
             val seconds = if (raw > 100_000) raw / 1000 else raw
             return "%d:%02d".format(seconds / 60, seconds % 60)
         }
+    }
+
+    companion object {
+        private const val RECENT_CLIPS_LIMIT = 3
+        private const val LIBRARY_GRID_COLUMNS = 3
     }
 }

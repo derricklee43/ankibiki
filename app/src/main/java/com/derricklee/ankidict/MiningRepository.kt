@@ -123,6 +123,13 @@ class MiningRepository(
     }
 
 
+    override fun onOpen(db: SQLiteDatabase) {
+        super.onOpen(db)
+        if (!db.isReadOnly) {
+            addColumnIfMissing(db, "stremio_library", "last_watched", "TEXT")
+        }
+    }
+
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
             runCatching {
@@ -520,6 +527,7 @@ class MiningRepository(
                 duration INTEGER NOT NULL DEFAULT 0,
                 watched_blob TEXT,
                 times_watched INTEGER NOT NULL DEFAULT 0,
+                last_watched TEXT,
                 last_seen INTEGER NOT NULL
             )
             """.trimIndent(),
