@@ -1,28 +1,132 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:clipToPadding="false"
     android:fitsSystemWindows="true"
-    android:orientation="vertical"
-    android:paddingHorizontal="20dp"
-    android:paddingVertical="12dp">
+    android:orientation="vertical">
 
-    <!-- Top Back Button -->
+    <!-- Top Elevated Word Component (integrated back arrow aligned with leftmost button + title + triage buttons) -->
     <LinearLayout
+        android:id="@+id/wordActionDock"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingBottom="4dp">
+        android:layout_marginBottom="32dp"
+        android:background="?attr/colorSurfaceContainerHigh"
+        android:elevation="10dp"
+        android:orientation="vertical"
+        android:outlineProvider="bounds">
 
-        <ImageButton
-            android:id="@+id/backButton"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/navigate_back"
-            android:padding="8dp"
-            android:src="@drawable/ic_arrow_back" />
+        <FrameLayout
+            android:id="@+id/wordHeaderRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingTop="20dp"
+            android:paddingBottom="16dp">
+
+            <TextView
+                android:id="@+id/targetExpressionText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_vertical"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:paddingStart="52dp"
+                android:paddingEnd="56dp"
+                android:paddingVertical="4dp"
+                android:textColor="?attr/colorOnSurface"
+                android:textIsSelectable="true"
+                android:textSize="30sp"
+                android:textStyle="bold" />
+
+            <ImageButton
+                android:id="@+id/backButton"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:layout_gravity="start|center_vertical"
+                android:layout_marginStart="5dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/navigate_back"
+                android:padding="6dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_arrow_back"
+                app:tint="@android:color/white" />
+
+            <ImageButton
+                android:id="@+id/overflowMenuButton"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:layout_gravity="end|center_vertical"
+                android:layout_marginEnd="6dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/settings_menu"
+                android:padding="8dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_more_vert"
+                android:visibility="gone"
+                app:tint="@android:color/white" />
+
+        </FrameLayout>
+
+        <View
+            android:id="@+id/wordActionDivider"
+            android:layout_width="match_parent"
+            android:layout_height="1.5dp"
+            android:layout_marginHorizontal="16dp"
+            android:layout_marginBottom="4dp"
+            android:background="?attr/colorOutlineVariant" />
+
+        <LinearLayout
+            android:id="@+id/corpusActionRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:paddingHorizontal="12dp"
+            android:paddingBottom="8dp">
+
+            <Button
+                android:id="@+id/markSeenButton"
+                style="?attr/buttonBarButtonStyle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:paddingHorizontal="4dp"
+                android:text="@string/btn_mark_seen" />
+
+            <Button
+                android:id="@+id/hideItemButton"
+                style="?attr/buttonBarButtonStyle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:paddingHorizontal="4dp"
+                android:text="@string/btn_hide" />
+
+            <Button
+                android:id="@+id/archiveItemButton"
+                style="?attr/buttonBarButtonStyle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:paddingHorizontal="4dp"
+                android:text="@string/btn_archive" />
+
+            <Button
+                android:id="@+id/folderActionButton"
+                style="?attr/buttonBarButtonStyle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:paddingHorizontal="4dp"
+                android:text="@string/label_folder" />
+
+        </LinearLayout>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1.5dp"
+            android:background="?attr/colorOutlineVariant" />
 
     </LinearLayout>
 
@@ -30,7 +134,10 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:fillViewport="true">
+        android:clipToPadding="false"
+        android:fillViewport="true"
+        android:paddingHorizontal="20dp"
+        android:paddingBottom="12dp">
 
         <LinearLayout
             android:id="@+id/detailContentContainer"
@@ -74,17 +181,7 @@
 
             </LinearLayout>
 
-            <!-- 2. Target Word on its own line -->
-            <TextView
-                android:textIsSelectable="true"
-                android:id="@+id/targetExpressionText"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:textSize="26sp"
-                android:textStyle="bold" />
-
-            <!-- 3. Three Reveal Rows with compact 表示 Buttons: Kanji (Decomposition Tree), Kana, Meaning -->
+            <!-- 2. Three Reveal Rows with compact 表示 Buttons: Kanji (Decomposition Tree), Kana, Meaning -->
             <LinearLayout
                 android:id="@+id/kanjiRevealRow"
                 android:layout_width="match_parent"
@@ -418,99 +515,18 @@
 
             </LinearLayout>
 
-        </LinearLayout>
-
-    </ScrollView>
-
-    <!-- 6. Bottom Action Buttons: User-dict actions, Create/See Anki Card, Corpus triage -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:paddingTop="8dp">
-
-        <LinearLayout
-            android:id="@+id/userDictActionRow"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="4dp"
-            android:orientation="horizontal"
-            android:visibility="gone">
-
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/reparseUserWordButton"
                 style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="0dp"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
+                android:layout_marginTop="14dp"
                 android:text="@string/user_word_reparse_action"
-                android:textSize="12sp" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/deleteUserWordButton"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
-                android:layout_weight="1"
-                android:text="@string/user_word_delete_action"
-                android:textColor="#D32F2F"
-                android:textSize="12sp" />
+                android:textSize="13sp"
+                android:visibility="gone" />
 
         </LinearLayout>
 
-        <Button
-            android:id="@+id/ankiCardActionButton"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="@string/btn_create_card" />
-
-        <LinearLayout
-            android:id="@+id/corpusActionRow"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:orientation="horizontal">
-
-            <Button
-                android:id="@+id/markSeenButton"
-                style="?attr/buttonBarButtonStyle"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:paddingHorizontal="4dp"
-                android:text="@string/btn_mark_seen" />
-
-            <Button
-                android:id="@+id/hideItemButton"
-                style="?attr/buttonBarButtonStyle"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:paddingHorizontal="4dp"
-                android:text="@string/btn_hide" />
-
-            <Button
-                android:id="@+id/archiveItemButton"
-                style="?attr/buttonBarButtonStyle"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:paddingHorizontal="4dp"
-                android:text="@string/btn_archive" />
-
-            <Button
-                android:id="@+id/deleteOccurrenceButton"
-                style="?attr/buttonBarButtonStyle"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:paddingHorizontal="4dp"
-                android:text="@string/btn_delete"
-                android:textColor="#D32F2F" />
-
-        </LinearLayout>
-
-    </LinearLayout>
+    </ScrollView>
 
 </LinearLayout>

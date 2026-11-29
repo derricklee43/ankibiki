@@ -185,7 +185,7 @@ class WordGrammarDetailActivity : AppCompatActivity() {
         binding.kanaEditButton.setOnClickListener { showReadingEditorDialog() }
         binding.reparseUserWordButton.setOnClickListener { runReparseUserWord() }
         binding.unlinkedSentencesApplyButton.setOnClickListener { runReparseUserWord() }
-        binding.deleteUserWordButton.setOnClickListener { confirmDeleteUserWord() }
+        binding.overflowMenuButton.setOnClickListener { showHeaderOverflowMenu(it) }
         binding.meaningRevealButton.setOnClickListener {
             isMeaningRevealed = true
             updateRevealViews()
@@ -215,19 +215,9 @@ class WordGrammarDetailActivity : AppCompatActivity() {
         // have no candidate list (single-entry catalog, §3.5) — button hidden.
         binding.meaningPickButton.visibility = if (itemType == ItemType.GRAMMAR) View.GONE else View.VISIBLE
         binding.meaningPickButton.setOnClickListener { showDefinitionPickDialog() }
-
-        binding.ankiCardActionButton.setOnClickListener {
-            val detail = currentDetail
-            if (detail?.ankiNoteId != null) {
-                ankiCardService.openExistingCard(this, detail)
-            } else if (detail != null) {
-                startActivity(
-                    Intent(this, DeckPickerActivity::class.java)
-                        .putExtra(WizardKeys.EXTRA_LANGUAGE_TAG, detail.languageTag.name)
-                        .putExtra(WizardKeys.EXTRA_ITEM_TYPE, detail.itemType.name)
-                        .putExtra(WizardKeys.EXTRA_EXPRESSION, detail.expression),
-                )
-            }
+        binding.folderActionButton.setOnClickListener { showFolderPicker() }
+        binding.corpusActionRow.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            alignTargetWordWithFirstButton()
         }
 
         binding.markSeenButton.setOnClickListener {
@@ -267,18 +257,55 @@ class WordGrammarDetailActivity : AppCompatActivity() {
                 }
             }
         }
+    }
 
-        binding.deleteOccurrenceButton.setOnClickListener {
-            setActionButtonsEnabled(false)
-            ioExecutor.execute {
-                if (occurrenceId >= 0L) {
-                    miningRepository.deleteOccurrence(occurrenceId)
+    private fun showHeaderOverflowMenu(anchor: View) {
+        val detail = currentDetail ?: return
+        val popup = androidx.appcompat.widget.PopupMenu(this, anchor)
+        val menu = popup.menu
+        if (detail.isUserDictionaryWord) {
+            menu.add(0, MENU_REPARSE_USER_WORD, 0, getString(R.string.user_word_reparse_action))
+            val delUwTitle = android.text.SpannableString(getString(R.string.user_word_delete_action)).apply {
+                setSpan(android.text.style.ForegroundColorSpan(0xFFD32F2F.toInt()), 0, length, 0)
+            }
+            menu.add(0, MENU_DELETE_USER_WORD, 1, delUwTitle)
+        }
+        if (occurrenceId >= 0L) {
+            val delOccTitle = android.text.SpannableString(getString(R.string.btn_delete)).apply {
+                setSpan(android.text.style.ForegroundColorSpan(0xFFD32F2F.toInt()), 0, length, 0)
+            }
+            menu.add(0, MENU_DELETE_OCCURRENCE, 2, delOccTitle)
+        }
+        if (menu.size() == 0) return
+        popup.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                MENU_REPARSE_USER_WORD -> {
+                    runReparseUserWord()
+                    true
                 }
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    Toast.makeText(this, R.string.occurrence_deleted_toast, Toast.LENGTH_SHORT).show()
-                    finish()
+                MENU_DELETE_USER_WORD -> {
+                    confirmDeleteUserWord()
+                    true
                 }
+                MENU_DELETE_OCCURRENCE -> {
+                    deleteCurrentOccurrence()
+                    true
+                }
+                else -> false
+            }
+        }
+        popup.show()
+    }
+
+    private fun deleteCurrentOccurrence() {
+        if (occurrenceId < 0L) return
+        setActionButtonsEnabled(false)
+        ioExecutor.execute {
+            miningRepository.deleteOccurrence(occurrenceId)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                Toast.makeText(this, R.string.occurrence_deleted_toast, Toast.LENGTH_SHORT).show()
+                finish()
             }
         }
     }
@@ -381,12 +408,6 @@ class WordGrammarDetailActivity : AppCompatActivity() {
                 binding.corpusFrequencyText.text =
                     getString(R.string.label_corpus_frequency, detail.formatFrequencyLine())
 
-                binding.ankiCardActionButton.text = if (detail.ankiNoteId != null) {
-                    getString(R.string.btn_see_card)
-                } else {
-                    getString(R.string.btn_create_card)
-                }
-
                 renderActionVisibility(detail)
                 populateMatchedSentences(detail)
                 populateUnlinkedSentences(detail)
@@ -400,17 +421,58 @@ class WordGrammarDetailActivity : AppCompatActivity() {
         val hasOccurrence = occurrenceId >= 0L
 
         binding.kanaEditButton.visibility = if (isUserWord) View.VISIBLE else View.GONE
-        binding.userDictActionRow.visibility = if (isUserWord) View.VISIBLE else View.GONE
+        binding.reparseUserWordButton.visibility = if (isUserWord) View.VISIBLE else View.GONE
+        val hasOverflow = hasOccurrence || isUserWord
+        binding.overflowMenuButton.visibility = if (hasOverflow) View.VISIBLE else View.GONE
         binding.folderRow.visibility = if (hasCorpusRow) View.VISIBLE else View.GONE
         binding.meaningPickButton.visibility =
             if (detail.itemType != ItemType.GRAMMAR && hasCorpusRow) View.VISIBLE else View.GONE
 
         binding.markSeenButton.visibility = if (hasOccurrence) View.VISIBLE else View.GONE
-        binding.deleteOccurrenceButton.visibility = if (hasOccurrence) View.VISIBLE else View.GONE
         binding.hideItemButton.visibility = if (hasCorpusRow) View.VISIBLE else View.GONE
         binding.archiveItemButton.visibility = if (hasCorpusRow) View.VISIBLE else View.GONE
-        binding.corpusActionRow.visibility =
-            if (hasOccurrence || hasCorpusRow) View.VISIBLE else View.GONE
+        binding.folderActionButton.visibility = if (hasCorpusRow) View.VISIBLE else View.GONE
+        val showButtonsRow = hasOccurrence || hasCorpusRow
+        binding.wordActionDivider.visibility = if (showButtonsRow) View.VISIBLE else View.GONE
+        binding.corpusActionRow.visibility = if (showButtonsRow) View.VISIBLE else View.GONE
+        binding.corpusActionRow.post { alignTargetWordWithFirstButton() }
+    }
+
+    private fun alignTargetWordWithFirstButton() {
+        val density = resources.displayMetrics.density
+        // Align visible arrow glyph left edge (x=4/24 inside drawable box) with the <hr> left edge.
+        val backBtn = binding.backButton
+        val dividerLeft = binding.wordActionDivider.left.takeIf { it > 0 } ?: (16 * density).toInt()
+        val drawableBox = (backBtn.width - backBtn.paddingStart - backBtn.paddingEnd)
+            .takeIf { it > 0 } ?: (32 * density).toInt()
+        val arrowInset = backBtn.paddingStart + (drawableBox * 4f / 24f).toInt()
+        val backLp = backBtn.layoutParams as? android.view.ViewGroup.MarginLayoutParams
+        val targetBackMargin = (dividerLeft - arrowInset).coerceAtLeast(0)
+        if (backLp != null && backLp.marginStart != targetBackMargin) {
+            backLp.marginStart = targetBackMargin
+            backBtn.layoutParams = backLp
+        }
+        val arrowVisualRight = dividerLeft + (drawableBox * 16f / 24f).toInt()
+        val minTitleStart = arrowVisualRight + (10 * density).toInt()
+
+        val row = binding.corpusActionRow
+        val title = binding.targetExpressionText
+        if (row.visibility != View.VISIBLE) {
+            if (title.paddingStart != minTitleStart) {
+                title.setPaddingRelative(minTitleStart, title.paddingTop, title.paddingEnd, title.paddingBottom)
+            }
+            return
+        }
+        val firstBtn = (0 until row.childCount)
+            .map { row.getChildAt(it) }
+            .firstOrNull { it.visibility == View.VISIBLE && it is android.widget.TextView && it.width > 0 }
+            as? android.widget.TextView ?: return
+        val textWidth = firstBtn.paint.measureText(firstBtn.text.toString())
+        val textLeft = (firstBtn.left + (firstBtn.width - textWidth) / 2f).toInt()
+        val targetTitleStart = textLeft.coerceAtLeast(minTitleStart)
+        if (title.paddingStart != targetTitleStart) {
+            title.setPaddingRelative(targetTitleStart, title.paddingTop, title.paddingEnd, title.paddingBottom)
+        }
     }
 
     private fun populateMatchedSentences(detail: ExtractedItemDetail) {
@@ -915,10 +977,14 @@ class WordGrammarDetailActivity : AppCompatActivity() {
         binding.markSeenButton.isEnabled = enabled
         binding.hideItemButton.isEnabled = enabled
         binding.archiveItemButton.isEnabled = enabled
-        binding.deleteOccurrenceButton.isEnabled = enabled
+        binding.folderActionButton.isEnabled = enabled
+        binding.overflowMenuButton.isEnabled = enabled
     }
 
     companion object {
+        private const val MENU_REPARSE_USER_WORD = 1
+        private const val MENU_DELETE_USER_WORD = 2
+        private const val MENU_DELETE_OCCURRENCE = 3
         private const val EXTRA_OCCURRENCE_ID = "extra_occurrence_id"
         private const val EXTRA_LANGUAGE_TAG = "extra_language_tag"
         private const val EXTRA_ITEM_TYPE = "extra_item_type"

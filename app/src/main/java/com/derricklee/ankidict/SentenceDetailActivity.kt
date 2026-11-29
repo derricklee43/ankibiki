@@ -147,6 +147,22 @@ class SentenceDetailActivity : AppCompatActivity() {
 
     private fun setupFocusWordChrome() {
         val expr = focusExpression ?: return
+        val density = resources.displayMetrics.density
+        val surfaceHigh = com.google.android.material.color.MaterialColors.getColor(
+            binding.focusWordActionBar,
+            com.google.android.material.R.attr.colorSurfaceContainerHigh,
+            0xFFF0E6E9.toInt(),
+        )
+        binding.focusWordActionBar.setBackgroundColor(surfaceHigh)
+        binding.focusWordActionBar.elevation = 10f * density
+        binding.focusWordBottomBorder.visibility = View.VISIBLE
+        binding.focusWordHeaderRow.setPaddingRelative(
+            0,
+            (20 * density).toInt(),
+            0,
+            (16 * density).toInt(),
+        )
+
         binding.focusWordTitle.visibility = View.VISIBLE
         binding.focusWordTitle.text = expr
         TextLocales.apply(binding.focusWordTitle, languageTag)
@@ -166,7 +182,8 @@ class SentenceDetailActivity : AppCompatActivity() {
             }
         }
 
-        binding.focusWordActionBar.visibility = View.VISIBLE
+        binding.focusWordDivider.visibility = View.VISIBLE
+        binding.focusWordButtonsRow.visibility = View.VISIBLE
         binding.focusMarkSeenButton.visibility =
             if (focusOccurrenceId >= 0L) View.VISIBLE else View.GONE
 
@@ -215,19 +232,39 @@ class SentenceDetailActivity : AppCompatActivity() {
     }
 
     private fun alignFocusTitleWithFirstButton() {
+        val density = resources.displayMetrics.density
+        // Align visible arrow glyph left edge (x=4/24 inside drawable box) with the <hr> left edge.
+        val backBtn = binding.backButton
+        val dividerLeft = binding.focusWordDivider.left.takeIf { it > 0 } ?: (16 * density).toInt()
+        val drawableBox = (backBtn.width - backBtn.paddingStart - backBtn.paddingEnd)
+            .takeIf { it > 0 } ?: (32 * density).toInt()
+        val arrowInset = backBtn.paddingStart + (drawableBox * 4f / 24f).toInt()
+        val backLp = backBtn.layoutParams as? android.view.ViewGroup.MarginLayoutParams
+        val targetBackMargin = (dividerLeft - arrowInset).coerceAtLeast(0)
+        if (backLp != null && backLp.marginStart != targetBackMargin) {
+            backLp.marginStart = targetBackMargin
+            backBtn.layoutParams = backLp
+        }
+        val arrowVisualRight = dividerLeft + (drawableBox * 16f / 24f).toInt()
+        val minTitleStart = arrowVisualRight + (10 * density).toInt()
+
         val row = binding.focusWordButtonsRow
-        if (row.visibility != View.VISIBLE) return
+        val title = binding.focusWordTitle
+        if (row.visibility != View.VISIBLE) {
+            if (title.paddingStart != minTitleStart) {
+                title.setPaddingRelative(minTitleStart, title.paddingTop, title.paddingEnd, title.paddingBottom)
+            }
+            return
+        }
         val firstBtn = (0 until row.childCount)
             .map { row.getChildAt(it) }
             .firstOrNull { it.visibility == View.VISIBLE && it is TextView && it.width > 0 } as? TextView
             ?: return
         val textWidth = firstBtn.paint.measureText(firstBtn.text.toString())
         val textLeft = (firstBtn.left + (firstBtn.width - textWidth) / 2f).toInt()
-        val minStart = (20 * resources.displayMetrics.density).toInt()
-        val targetStart = textLeft.coerceAtLeast(minStart)
-        val title = binding.focusWordTitle
-        if (title.paddingStart != targetStart) {
-            title.setPaddingRelative(targetStart, title.paddingTop, title.paddingEnd, title.paddingBottom)
+        val targetTitleStart = textLeft.coerceAtLeast(minTitleStart)
+        if (title.paddingStart != targetTitleStart) {
+            title.setPaddingRelative(targetTitleStart, title.paddingTop, title.paddingEnd, title.paddingBottom)
         }
     }
 
@@ -265,8 +302,9 @@ class SentenceDetailActivity : AppCompatActivity() {
                 binding.focusHideButton.visibility = if (hasItem) View.VISIBLE else View.GONE
                 binding.focusArchiveButton.visibility = if (hasItem) View.VISIBLE else View.GONE
                 binding.focusFolderButton.visibility = if (hasItem) View.VISIBLE else View.GONE
-                binding.focusWordButtonsRow.visibility =
-                    if (showOccAck || hasItem) View.VISIBLE else View.GONE
+                val showButtonsRow = showOccAck || hasItem
+                binding.focusWordDivider.visibility = if (showButtonsRow) View.VISIBLE else View.GONE
+                binding.focusWordButtonsRow.visibility = if (showButtonsRow) View.VISIBLE else View.GONE
                 binding.focusWordActionBar.visibility = View.VISIBLE
                 binding.focusWordButtonsRow.post { alignFocusTitleWithFirstButton() }
             }
@@ -366,11 +404,24 @@ class SentenceDetailActivity : AppCompatActivity() {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 binding.wordChipGroup.removeAllViews()
                 val surfaceColor = resolveThemeColor(com.google.android.material.R.attr.colorSurface)
-                val onSurfaceColor = resolveThemeColor(com.google.android.material.R.attr.colorOnSurface)
+                val surfaceDimColor = resolveThemeColor(com.google.android.material.R.attr.colorSurfaceDim)
                 val onSurfaceVariantColor = resolveThemeColor(com.google.android.material.R.attr.colorOnSurfaceVariant)
-                val surfaceContainerHighestColor = resolveThemeColor(com.google.android.material.R.attr.colorSurfaceContainerHighest)
+                val secondaryContainerColor = resolveThemeColor(com.google.android.material.R.attr.colorSecondaryContainer)
+                val onSecondaryContainerColor = resolveThemeColor(com.google.android.material.R.attr.colorOnSecondaryContainer)
                 val outlineVariantColor = resolveThemeColor(com.google.android.material.R.attr.colorOutlineVariant)
-                for (candidate in candidates) {
+                val primaryColor = resolvePrimaryColor()
+                val density = resources.displayMetrics.density
+
+                // Move focused target word to the front while preserving order of all other chips.
+                val orderedCandidates = if (focusExpression != null) {
+                    candidates.sortedByDescending {
+                        it.expression == focusExpression && it.itemType == focusItemType
+                    }
+                } else {
+                    candidates
+                }
+
+                for (candidate in orderedCandidates) {
                     val chipBinding = ItemSentenceChipBinding.inflate(
                         layoutInflater, binding.wordChipGroup, false,
                     )
@@ -378,29 +429,35 @@ class SentenceDetailActivity : AppCompatActivity() {
                     chip.text = candidate.expression
                     when (candidate.visibility) {
                         ItemVisibility.ACTIVE -> {
-                            // Non-hidden: elevated, swap background and text colors.
-                            chip.chipBackgroundColor = android.content.res.ColorStateList.valueOf(onSurfaceColor)
-                            chip.setTextColor(surfaceColor)
+                            // Active: cohesive M3 tonal step below the primaryContainer target chip.
+                            chip.chipBackgroundColor = android.content.res.ColorStateList.valueOf(secondaryContainerColor)
+                            chip.setTextColor(onSecondaryContainerColor)
                             chip.chipStrokeWidth = 0f
                             chip.elevation = 4f
                         }
                         ItemVisibility.HIDDEN -> {
-                            // Hidden: keep the current default outline/surface styling.
-                        }
-                        ItemVisibility.ARCHIVED -> {
-                            // Archived: more gray to de-emphasize.
-                            chip.chipBackgroundColor = android.content.res.ColorStateList.valueOf(surfaceContainerHighestColor)
+                            // Hidden: transparent/surface outline with muted text.
+                            chip.chipBackgroundColor = android.content.res.ColorStateList.valueOf(surfaceColor)
                             chip.setTextColor(onSurfaceVariantColor)
                             chip.chipStrokeColor = android.content.res.ColorStateList.valueOf(outlineVariantColor)
-                            chip.alpha = 0.65f
+                            chip.chipStrokeWidth = 1f * density
+                        }
+                        ItemVisibility.ARCHIVED -> {
+                            // Archived: dimmed ghosted chip.
+                            chip.chipBackgroundColor = android.content.res.ColorStateList.valueOf(surfaceDimColor)
+                            chip.setTextColor(onSurfaceVariantColor)
+                            chip.chipStrokeColor = android.content.res.ColorStateList.valueOf(outlineVariantColor)
+                            chip.chipStrokeWidth = 1f * density
+                            chip.alpha = 0.45f
                         }
                     }
                     val isFocused = candidate.expression == focusExpression &&
                         candidate.itemType == focusItemType
                     if (isFocused) {
-                        val primary = resolvePrimaryColor()
-                        chip.chipStrokeColor = android.content.res.ColorStateList.valueOf(primary)
-                        chip.chipStrokeWidth = 2f * resources.displayMetrics.density
+                        // Keep visibility fill/text intact so ACTIVE vs HIDDEN vs ARCHIVED stays readable;
+                        // highlight the target word solely with position-first + 2dp primary border.
+                        chip.chipStrokeColor = android.content.res.ColorStateList.valueOf(primaryColor)
+                        chip.chipStrokeWidth = 2f * density
                     }
                     chip.setOnClickListener {
                         if (isFocused && fromWordDetail) {

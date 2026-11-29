@@ -7,24 +7,117 @@
     android:fitsSystemWindows="true"
     android:orientation="vertical">
 
-    <!-- Top Back Button -->
+    <!-- Top Header / Elevated focused-word component (back button integrated; elevated when focused word is set) -->
     <LinearLayout
+        android:id="@+id/focusWordActionBar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingHorizontal="20dp"
-        android:paddingTop="12dp"
-        android:paddingBottom="4dp">
+        android:layout_marginBottom="32dp"
+        android:orientation="vertical"
+        android:outlineProvider="bounds">
 
-        <ImageButton
-            android:id="@+id/backButton"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/navigate_back"
-            android:padding="8dp"
-            android:src="@drawable/ic_arrow_back" />
+        <FrameLayout
+            android:id="@+id/focusWordHeaderRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingTop="12dp"
+            android:paddingBottom="4dp">
+
+            <TextView
+                android:id="@+id/focusWordTitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_vertical"
+                android:background="?attr/selectableItemBackground"
+                android:clickable="true"
+                android:ellipsize="end"
+                android:focusable="true"
+                android:maxLines="1"
+                android:paddingStart="52dp"
+                android:paddingEnd="24dp"
+                android:paddingVertical="4dp"
+                android:textColor="?attr/colorOnSurface"
+                android:textSize="30sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+
+            <ImageButton
+                android:id="@+id/backButton"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:layout_gravity="start|center_vertical"
+                android:layout_marginStart="5dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/navigate_back"
+                android:padding="6dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_arrow_back"
+                app:tint="@android:color/white" />
+
+        </FrameLayout>
+
+        <View
+            android:id="@+id/focusWordDivider"
+            android:layout_width="match_parent"
+            android:layout_height="1.5dp"
+            android:layout_marginHorizontal="16dp"
+            android:layout_marginBottom="4dp"
+            android:background="?attr/colorOutlineVariant"
+            android:visibility="gone" />
+
+        <LinearLayout
+            android:id="@+id/focusWordButtonsRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:paddingHorizontal="12dp"
+            android:paddingBottom="8dp"
+            android:visibility="gone">
+
+            <Button
+                android:id="@+id/focusMarkSeenButton"
+                style="?attr/buttonBarButtonStyle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:paddingHorizontal="4dp"
+                android:text="@string/btn_mark_seen" />
+
+            <Button
+                android:id="@+id/focusHideButton"
+                style="?attr/buttonBarButtonStyle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:paddingHorizontal="4dp"
+                android:text="@string/btn_hide" />
+
+            <Button
+                android:id="@+id/focusArchiveButton"
+                style="?attr/buttonBarButtonStyle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:paddingHorizontal="4dp"
+                android:text="@string/btn_archive" />
+
+            <Button
+                android:id="@+id/focusFolderButton"
+                style="?attr/buttonBarButtonStyle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:paddingHorizontal="4dp"
+                android:text="@string/label_folder" />
+
+        </LinearLayout>
+
+        <View
+            android:id="@+id/focusWordBottomBorder"
+            android:layout_width="match_parent"
+            android:layout_height="1.5dp"
+            android:background="?attr/colorOutlineVariant"
+            android:visibility="gone" />
 
     </LinearLayout>
 
@@ -238,86 +331,5 @@
 
         </LinearLayout>
     </ScrollView>
-
-    <!-- Bottom elevated focused-word dock (shown when opened from occurrence inbox or dictionary) -->
-    <LinearLayout
-        android:id="@+id/focusWordActionBar"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="?attr/colorSurfaceContainerHigh"
-        android:elevation="10dp"
-        android:orientation="vertical"
-        android:outlineProvider="bounds"
-        android:visibility="gone">
-
-        <View
-            android:layout_width="match_parent"
-            android:layout_height="1.5dp"
-            android:background="?attr/colorOutlineVariant" />
-
-        <TextView
-            android:id="@+id/focusWordTitle"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="?attr/selectableItemBackground"
-            android:clickable="true"
-            android:ellipsize="end"
-            android:focusable="true"
-            android:maxLines="1"
-            android:paddingStart="44dp"
-            android:paddingEnd="24dp"
-            android:paddingTop="18dp"
-            android:paddingBottom="10dp"
-            android:textColor="?attr/colorOnSurface"
-            android:textSize="30sp"
-            android:textStyle="bold" />
-
-        <LinearLayout
-            android:id="@+id/focusWordButtonsRow"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:paddingHorizontal="12dp"
-            android:paddingBottom="8dp">
-
-            <Button
-                android:id="@+id/focusMarkSeenButton"
-                style="?attr/buttonBarButtonStyle"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:paddingHorizontal="4dp"
-                android:text="@string/btn_mark_seen" />
-
-            <Button
-                android:id="@+id/focusHideButton"
-                style="?attr/buttonBarButtonStyle"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:paddingHorizontal="4dp"
-                android:text="@string/btn_hide" />
-
-            <Button
-                android:id="@+id/focusArchiveButton"
-                style="?attr/buttonBarButtonStyle"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:paddingHorizontal="4dp"
-                android:text="@string/btn_archive" />
-
-            <Button
-                android:id="@+id/focusFolderButton"
-                style="?attr/buttonBarButtonStyle"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:paddingHorizontal="4dp"
-                android:text="@string/label_folder" />
-
-        </LinearLayout>
-
-    </LinearLayout>
 
 </LinearLayout>
