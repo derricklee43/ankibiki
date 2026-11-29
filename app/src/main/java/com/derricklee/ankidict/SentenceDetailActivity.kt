@@ -540,7 +540,7 @@ class SentenceDetailActivity : AppCompatActivity() {
         val appCtx = applicationContext
         val wasSaved = savedVideoClip != null
         val provenance = binding.provenanceLine.text?.toString().orEmpty()
-        AppIo.pipeline.execute {
+        AppIo.media.execute {
             val result = runCatching {
                 val repo = MiningRepository(appCtx)
                 try {

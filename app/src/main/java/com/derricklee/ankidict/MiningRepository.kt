@@ -747,14 +747,65 @@ class MiningRepository(
     }
 
     fun setUserNotes(languageTag: LanguageTag, itemType: ItemType, expression: String, text: String?) {
+        val trimmed = text?.trim()?.takeIf { it.isNotEmpty() }
         val values = ContentValues().apply {
-            if (text.isNullOrEmpty()) putNull("user_notes") else put("user_notes", text)
+            if (trimmed == null) putNull("user_notes") else put("user_notes", trimmed)
         }
         writableDatabase.update(
             "extracted_items", values,
             "language_tag = ? AND item_type = ? AND expression = ?",
             arrayOf(languageTag.name, itemType.name, expression),
         )
+        if (itemType == ItemType.WORD) {
+            val updatedUw = runCatching {
+                val hasTable = readableDatabase.rawQuery(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'user_words'",
+                    null,
+                ).use { it.moveToFirst() }
+                if (!hasTable) return@runCatching 0
+                val uwValues = ContentValues().apply {
+                    if (trimmed == null) putNull("notes") else put("notes", trimmed)
+                }
+                writableDatabase.update(
+                    "user_words", uwValues,
+                    "language_tag = ? AND expression = ?",
+                    arrayOf(languageTag.name, expression),
+                )
+            }.getOrDefault(0)
+            if (updatedUw > 0) {
+                userWordsGeneration.incrementAndGet()
+            }
+        }
+    }
+
+    /** Updates reading_kana for a `user_words` entry and syncs `extracted_items.kana` if present. */
+    fun setUserWordReading(languageTag: LanguageTag, expression: String, readingKana: String?): Boolean {
+        val reading = readingKana?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { KuromojiWordAnalyzer.katakanaToHiragana(it) }
+        val updated = runCatching {
+            val hasTable = readableDatabase.rawQuery(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'user_words'",
+                null,
+            ).use { it.moveToFirst() }
+            if (!hasTable) return@runCatching 0
+            val uwValues = ContentValues().apply {
+                if (reading != null) put("reading_kana", reading) else putNull("reading_kana")
+            }
+            writableDatabase.update(
+                "user_words", uwValues,
+                "language_tag = ? AND expression = ?",
+                arrayOf(languageTag.name, expression),
+            )
+        }.getOrDefault(0)
+        if (updated <= 0) return false
+        userWordsGeneration.incrementAndGet()
+        writableDatabase.update(
+            "extracted_items",
+            ContentValues().apply { put("kana", reading.orEmpty()) },
+            "language_tag = ? AND item_type = 'WORD' AND expression = ?",
+            arrayOf(languageTag.name, expression),
+        )
+        return true
     }
 
     /** Create-or-reuse by unique name; returns the folder id. */
@@ -1916,7 +1967,9 @@ class MiningRepository(
                 // confirm), stamp provenance, and keep the new value revertable.
                 put("definition_source", if (hasPick) "PICK" else "AUTO")
                 put("system_meaning", newMeaning)
-                if (prior.definitionSource == "USER") putNull("user_definition")
+                if (prior.definitionSource == "USER" || prior.definitionSource == "USER_DICT") {
+                    putNull("user_definition")
+                }
             }
             db.update(
                 "extracted_items", values,
@@ -1990,37 +2043,66 @@ class MiningRepository(
     // ---- v16 merged definition model (docs/definition-model-design.md, RULED 2026-11-26) ----
 
     /**
-     * The merged definition editor (§3.2/§3.3): [newDefinition] becomes THE
-     * definition (write-through into `meaning`, mirrored to `user_definition`
-     * for old card_templates, source := USER, first replace captures the
-     * dictionary value into `system_meaning`). Blank text = revert to the
-     * stored dictionary value and clear the USER voice. One undo step
-     * (ITEM_DEFINITION_EDIT). Returns false when the item row does not exist
-     * (entries without occurrences are dictionary-only, D3a).
+     * The merged definition editor (§3.2/§3.3, unified Option A 2026-11-28):
+     * [newDefinition] becomes THE definition (write-through into `meaning`, mirrored
+     * to `user_definition` for old card_templates, first replace captures the
+     * dictionary value into `system_meaning`). For [ItemType.WORD], the edit also
+     * upserts into `user_words` and stamps `USER_DICT` so Word View and ユーザー事典
+     * share one authoritative data model (grammar remains `USER`). Blank text reverts
+     * `extracted_items` to the stored dictionary value while keeping any `user_words`
+     * entry intact. One undo step (ITEM_DEFINITION_EDIT). Returns false when the item
+     * row does not exist.
      */
     fun setItemDefinition(
         languageTag: LanguageTag,
         itemType: ItemType,
         expression: String,
         newDefinition: String?,
+        now: Long = System.currentTimeMillis(),
     ): Boolean {
+        var priorNotes: String? = null
         val prior = readableDatabase.rawQuery(
             "SELECT meaning, kanji, kana, level_badge, corpus_rank, picked_headword, picked_reading, " +
-                "definition_source, system_meaning, user_definition " +
+                "definition_source, system_meaning, user_definition, user_notes " +
                 "FROM extracted_items WHERE language_tag = ? AND item_type = ? AND expression = ?",
             arrayOf(languageTag.name, itemType.name, expression),
         ).use { c ->
-            if (!c.moveToFirst()) return false
-            PriorItemFields(
-                c.getString(0), c.getString(1), c.getString(2),
-                c.getStringOrNull(3), c.getIntOrNull(4), c.getStringOrNull(5), c.getStringOrNull(6),
-                definitionSource = c.getStringOrNull(7), systemMeaning = c.getStringOrNull(8),
-                userDefinition = c.getStringOrNull(9),
-            )
+            if (!c.moveToFirst()) null else {
+                priorNotes = c.getStringOrNull(10)
+                PriorItemFields(
+                    c.getString(0), c.getString(1), c.getString(2),
+                    c.getStringOrNull(3), c.getIntOrNull(4), c.getStringOrNull(5), c.getStringOrNull(6),
+                    definitionSource = c.getStringOrNull(7), systemMeaning = c.getStringOrNull(8),
+                    userDefinition = c.getStringOrNull(9),
+                )
+            }
         }
         val text = newDefinition?.trim()?.takeIf { it.isNotEmpty() }
-        return inTransaction {
-            if (text != null && text == prior.meaning) return@inTransaction true // no-op save
+        if (prior == null) {
+            // 0-occurrence user_words-only entry: update user_words.meaning directly.
+            if (itemType != ItemType.WORD) return false
+            val existingUw = runCatching { userWord(languageTag, expression) }.getOrNull() ?: return false
+            val updatedMeaning = text.orEmpty()
+            if (updatedMeaning == existingUw.meaning) return true
+            val uwValues = ContentValues().apply {
+                put("meaning", updatedMeaning)
+            }
+            writableDatabase.update(
+                "user_words", uwValues,
+                "language_tag = ? AND expression = ?",
+                arrayOf(languageTag.name, expression),
+            )
+            userWordsGeneration.incrementAndGet()
+            return true
+        }
+        var touchedUserWords = false
+        val result = inTransaction {
+            val alreadySynced = text != null && text == prior.meaning && (
+                itemType != ItemType.WORD ||
+                    (prior.definitionSource == "USER_DICT" &&
+                        runCatching { userWordExists(languageTag.name, expression) }.getOrDefault(false))
+                )
+            if (alreadySynced) return@inTransaction true // no-op save
             val newMeaning = text ?: prior.systemMeaning ?: prior.meaning
             recordUndo(UndoMemento(
                 UndoAction.ITEM_DEFINITION_EDIT,
@@ -2036,19 +2118,23 @@ class MiningRepository(
                     prior.userDefinition ?: "",
                 ),
             ))
+            val targetSource = when {
+                text == null ->
+                    if (prior.pickedHeadword != null && prior.pickedReading != null) "PICK" else "AUTO"
+                itemType == ItemType.WORD -> "USER_DICT"
+                else -> "USER"
+            }
             val values = ContentValues().apply {
                 put("meaning", newMeaning)
                 if (text != null) {
                     put("user_definition", text)          // export mirror (§3.2)
-                    put("definition_source", "USER")
+                    put("definition_source", targetSource)
                     // first replace wins the revert target (§3.2)
                     if (prior.systemMeaning == null) put("system_meaning", prior.meaning)
                 } else {
                     putNull("user_definition")
                     putNull("system_meaning")             // consumed on revert
-                    // back to whichever machine voice the row still carries
-                    put("definition_source",
-                        if (prior.pickedHeadword != null && prior.pickedReading != null) "PICK" else "AUTO")
+                    put("definition_source", targetSource)
                 }
             }
             writableDatabase.update(
@@ -2056,8 +2142,120 @@ class MiningRepository(
                 "language_tag = ? AND item_type = ? AND expression = ?",
                 arrayOf(languageTag.name, itemType.name, expression),
             )
+            if (text != null && itemType == ItemType.WORD) {
+                runCatching {
+                    val hasTable = readableDatabase.rawQuery(
+                        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'user_words'",
+                        null,
+                    ).use { it.moveToFirst() }
+                    if (hasTable) {
+                        val existingUw = userWord(languageTag, expression)
+                        val reading = existingUw?.readingKana
+                            ?: prior.kana.trim()
+                                .takeIf { it.isNotEmpty() && it != expression }
+                                ?.let { KuromojiWordAnalyzer.katakanaToHiragana(it) }
+                        val notes = existingUw?.notes ?: priorNotes?.trim()?.takeIf { it.isNotEmpty() }
+                        val uwValues = ContentValues().apply {
+                            put("language_tag", languageTag.name)
+                            put("expression", expression)
+                            if (reading != null) put("reading_kana", reading) else putNull("reading_kana")
+                            put("meaning", text)
+                            if (notes != null) put("notes", notes) else putNull("notes")
+                            put("created_at", now)
+                        }
+                        writableDatabase.insertWithOnConflict(
+                            "user_words", null, uwValues, SQLiteDatabase.CONFLICT_REPLACE,
+                        )
+                        touchedUserWords = true
+                    }
+                }
+            }
             true
         }
+        if (touchedUserWords) {
+            userWordsGeneration.incrementAndGet()
+        }
+        return result
+    }
+
+    /**
+     * One-time idempotent migration unifying pre-fix Word View definitions (`definition_source =
+     * 'USER'` on `WORD` items) into `user_words` so they appear in ユーザー事典 and participate
+     * in UserDictionaryWordAnalyzer / UserDictionaryProvider. Returns the number of rows migrated.
+     */
+    fun migrateUserDefinitionsToUserWords(now: Long = System.currentTimeMillis()): Int {
+        val hasTable = readableDatabase.rawQuery(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'user_words'",
+            null,
+        ).use { it.moveToFirst() }
+        if (!hasTable) return 0
+
+        data class LegacyUserRow(
+            val languageTag: String,
+            val expression: String,
+            val kana: String,
+            val meaning: String,
+            val notes: String?,
+        )
+
+        val rows = readableDatabase.rawQuery(
+            "SELECT language_tag, expression, kana, meaning, user_notes FROM extracted_items " +
+                "WHERE item_type = 'WORD' AND definition_source = 'USER' " +
+                "AND meaning IS NOT NULL AND TRIM(meaning) != ''",
+            null,
+        ).use { c ->
+            buildList {
+                while (c.moveToNext()) {
+                    add(
+                        LegacyUserRow(
+                            languageTag = c.getString(0),
+                            expression = c.getString(1),
+                            kana = c.getString(2).orEmpty(),
+                            meaning = c.getString(3).trim(),
+                            notes = c.getStringOrNull(4)?.trim()?.takeIf { it.isNotEmpty() },
+                        ),
+                    )
+                }
+            }
+        }
+        if (rows.isEmpty()) return 0
+
+        var migrated = 0
+        inTransaction {
+            val db = writableDatabase
+            for (r in rows) {
+                if (!userWordExists(r.languageTag, r.expression)) {
+                    val reading = r.kana.trim()
+                        .takeIf { it.isNotEmpty() && it != r.expression }
+                        ?.let { KuromojiWordAnalyzer.katakanaToHiragana(it) }
+                    val uwValues = ContentValues().apply {
+                        put("language_tag", r.languageTag)
+                        put("expression", r.expression)
+                        if (reading != null) put("reading_kana", reading) else putNull("reading_kana")
+                        put("meaning", r.meaning)
+                        if (r.notes != null) put("notes", r.notes) else putNull("notes")
+                        put("created_at", now)
+                    }
+                    db.insertWithOnConflict(
+                        "user_words", null, uwValues, SQLiteDatabase.CONFLICT_IGNORE,
+                    )
+                }
+                val itemValues = ContentValues().apply {
+                    put("definition_source", "USER_DICT")
+                }
+                db.update(
+                    "extracted_items",
+                    itemValues,
+                    "language_tag = ? AND item_type = 'WORD' AND expression = ? AND definition_source = 'USER'",
+                    arrayOf(r.languageTag, r.expression),
+                )
+                migrated++
+            }
+        }
+        if (migrated > 0) {
+            userWordsGeneration.incrementAndGet()
+        }
+        return migrated
     }
 
     // ---- v16 user dictionary (docs/user-dictionary-design.md, RULED 2026-11-26) ----
@@ -2139,17 +2337,21 @@ class MiningRepository(
         )
         userWordsGeneration.incrementAndGet()
         runCatching {
-            // E5a propagation (USER/PICK rows excluded by the WHERE): AUTO rows
-            // additionally capture the replaced gloss as revert target; USER_DICT
-            // rows keep their existing system_meaning (COALESCE keeps old value).
+            // E5a + unified Option A propagation (PICK rows excluded by the WHERE):
+            // AUTO/USER_DICT/USER WORD rows adopt the updated user_words entry and mirror
+            // user_definition for card templates; AUTO rows capture the replaced gloss as
+            // revert target; USER_DICT/USER rows keep their existing system_meaning.
+            val trimmedMeaning = meaning.trim()
             writableDatabase.execSQL(
-                "UPDATE extracted_items SET meaning = ?, kana = COALESCE(?, kana), " +
+                "UPDATE extracted_items SET meaning = ?, user_definition = ?, " +
+                    "kana = COALESCE(?, kana), " +
                     "kanji = CASE WHEN ? = 1 THEN ? ELSE kanji END, " +
                     "definition_source = 'USER_DICT', " +
                     "system_meaning = COALESCE(system_meaning, CASE WHEN definition_source = 'AUTO' THEN meaning END) " +
-                    "WHERE language_tag = ? AND expression = ? AND definition_source IN ('AUTO','USER_DICT')",
+                    "WHERE language_tag = ? AND item_type = 'WORD' AND expression = ? " +
+                    "AND definition_source IN ('AUTO','USER_DICT','USER')",
                 arrayOf(
-                    meaning.trim(), reading,
+                    trimmedMeaning, trimmedMeaning, reading,
                     if (expr.any { ch -> MlKitImageTagger.isCjkIdeograph(ch) }) 1 else 0, expr,
                     languageTag.name, expr,
                 ),

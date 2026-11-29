@@ -214,6 +214,12 @@ data class ExtractedItemDetail(
     val systemMeaning: String? = null,
     /** Stage-2 M2 (R4 / U3): grouped non-photo media sources (show + Sx-Ey), never fake photos. */
     val mediaSources: List<MediaSourceItem> = emptyList(),
+    /** True when backed by an `extracted_items` row; false for 0-occurrence `user_words`-only entries. */
+    val hasExtractedItemRow: Boolean = true,
+    /** True when `(languageTag, expression)` has an entry in `user_words` (ユーザー事典). */
+    val isUserDictionaryWord: Boolean = false,
+    /** Live reverse-lookup sentences in the corpus containing `expression` not yet linked in `item_occurrences`. */
+    val unlinkedSentences: List<MatchedSentence> = emptyList(),
 ) {
     fun formatFrequencyLine(): String = formatFrequencySummary(occurrenceCount, levelBadge, corpusRank)
 }

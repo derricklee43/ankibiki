@@ -37,6 +37,7 @@ class StremioConsoleActivity : AppCompatActivity() {
     private var rows = ArrayList<StremioLibraryItem>()
     private lateinit var adapter: ConsoleAdapter
     private lateinit var recentClipsAdapter: VideoClipThumbnailAdapter
+    private lateinit var miningBannerController: MiningProgressBannerController
     @Volatile private var syncing = false
     @Volatile private var linkDialogCancelled = false
     private var linkDialog: AlertDialog? = null
@@ -81,6 +82,11 @@ class StremioConsoleActivity : AppCompatActivity() {
 
         binding.backButton.setOnClickListener { finish() }
         binding.settingsButton.setOnClickListener { showSettingsMenu() }
+        MiningJobQueue.recoverInterruptedIfNeeded(this)
+        miningBannerController = MiningProgressBannerController(
+            activity = this,
+            binding = binding.miningProgressBanner,
+        )
         AppIo.io.execute {
             val cached = miningRepository.loadStremioLibrary()
             runOnUiThread {
@@ -89,6 +95,16 @@ class StremioConsoleActivity : AppCompatActivity() {
             }
         }
         startSync()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        miningBannerController.start()
+    }
+
+    override fun onStop() {
+        miningBannerController.stop()
+        super.onStop()
     }
 
     override fun onResume() {

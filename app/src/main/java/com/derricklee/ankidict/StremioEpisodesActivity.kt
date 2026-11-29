@@ -43,12 +43,16 @@ class StremioEpisodesActivity : AppCompatActivity() {
     private lateinit var binding: ActivityStremioEpisodesBinding
     private lateinit var miningRepository: MiningRepository
     private lateinit var prefs: StremioPrefs
+    private lateinit var miningBannerController: MiningProgressBannerController
     private val rows = ArrayList<EpisodeRow>()
     private lateinit var adapter: EpisodeAdapter
     private var baseId = ""
     private var mediaType = "series"
     private var showName = ""
-    @Volatile private var working = false
+    private var latestQueueSnapshot: MiningQueueSnapshot = MiningQueueSnapshot()
+    private var lastObservedFinishedSeq: Long = 0L
+    @Volatile private var deleting = false
+    @Volatile private var probing = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -63,7 +67,7 @@ class StremioEpisodesActivity : AppCompatActivity() {
             v.setPadding(baseLeft + i.left, baseTop + i.top, baseRight + i.right, baseBottom + i.bottom)
             insets
         }
-        miningRepository = MiningRepository(this)
+        miningRepository = MiningPipelineHolder.repositoryOf(this)
         prefs = StremioPrefs(this)
         baseId = intent.getStringExtra("base_id").orEmpty()
         mediaType = intent.getStringExtra("type") ?: "series"
@@ -76,7 +80,65 @@ class StremioEpisodesActivity : AppCompatActivity() {
         binding.gearButton.setOnClickListener { showSettings(scopeKey = baseId) }
         binding.extractButton.setOnClickListener { extractSelected() }
         binding.deleteButton.setOnClickListener { confirmDeleteSelected() }
+        MiningJobQueue.recoverInterruptedIfNeeded(this)
+        latestQueueSnapshot = MiningJobQueue.snapshot()
+        lastObservedFinishedSeq = latestQueueSnapshot.finishedSeq
+        miningBannerController = MiningProgressBannerController(
+            activity = this,
+            binding = binding.miningProgressBanner,
+            onSnapshot = ::onQueueSnapshot,
+        )
         loadEpisodes()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        miningBannerController.start()
+    }
+
+    override fun onStop() {
+        miningBannerController.stop()
+        super.onStop()
+    }
+
+    private fun onQueueSnapshot(snapshot: MiningQueueSnapshot) {
+        val prev = latestQueueSnapshot
+        latestQueueSnapshot = snapshot
+        if (snapshot.finishedSeq != lastObservedFinishedSeq) {
+            lastObservedFinishedSeq = snapshot.finishedSeq
+            refreshLedgerOnly()
+            return
+        }
+        // Refresh only rows belonging to this show whose live queue state changed.
+        if (rows.isEmpty()) return
+        for (i in rows.indices) {
+            val videoId = rows[i].episode.episodeId
+            val before = prev.pendingJobForEpisode(videoId)
+            val after = snapshot.pendingJobForEpisode(videoId)
+            if (before != after) {
+                adapter.notifyItemChanged(i)
+            }
+        }
+    }
+
+    private fun refreshLedgerOnly() {
+        val appCtx = applicationContext
+        AppIo.io.execute {
+            val ledgerByEpisode = runCatching {
+                MiningPipelineHolder.repositoryOf(appCtx).loadStremioLedgerByEpisode()
+            }.getOrNull() ?: return@execute
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                for (i in rows.indices) {
+                    val cur = rows[i]
+                    val fresh = ledgerByEpisode[cur.episode.episodeId]
+                    if (fresh != cur.ledger) {
+                        rows[i] = cur.copy(ledger = fresh)
+                    }
+                }
+                adapter.notifyDataSetChanged()
+            }
+        }
     }
 
     private fun loadEpisodes() {
@@ -201,14 +263,14 @@ class StremioEpisodesActivity : AppCompatActivity() {
      * + track picker so correctness is verified audibly and visually on device.
      */
     private fun runMediaProbeAndSlice(videoId: String) {
-        if (working) {
-            Toast.makeText(this, "pipeline busy — wait a moment", Toast.LENGTH_SHORT).show()
+        if (probing) {
+            Toast.makeText(this, "media probe busy — wait a moment", Toast.LENGTH_SHORT).show()
             return
         }
-        working = true
+        probing = true
         binding.statusLine.text = "Stage 3 probe & slice: resolving stream for $videoId…"
         val appCtx = applicationContext
-        AppIo.pipeline.execute {
+        AppIo.media.execute {
             val result = runCatching {
                 val repo = MiningRepository(appCtx)
                 try {
@@ -256,7 +318,7 @@ class StremioEpisodesActivity : AppCompatActivity() {
                 }
             }
             runOnUiThread {
-                working = false
+                probing = false
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 result.fold(
                     onSuccess = { (meta, slice, settings) ->
@@ -406,44 +468,43 @@ class StremioEpisodesActivity : AppCompatActivity() {
     }
 
     private fun extractSelected() {
-        if (working) return
-        val targets = rows.filter { it.selected }.map { it.episode }
-        if (targets.isEmpty()) {
+        val selectedRows = rows.filter { it.selected }
+        if (selectedRows.isEmpty()) {
             Toast.makeText(this, "nothing selected", Toast.LENGTH_SHORT).show()
             return
         }
-        working = true
-        Toast.makeText(this, "queuing ${targets.size} episodes…", Toast.LENGTH_SHORT).show()
-        AppIo.pipeline.execute {
-            val transport = UrlStremioTransport()
-            val engine = StremioExtractionEngine(
-                transport = transport,
-                repo = miningRepository,
-                configFor = ::miningConfigFor,
-                addonsProvider = { miningRepository.loadStremioAddons() },
-                // builtin rung after synced addons (spikes/007 D4a; prefs = no schema change)
-                jimaku = JimakuClient(transport, { prefs.jimakuKey },
-                    PrefsJimakuEntryCache(prefs)),
+        val payloads = selectedRows.map { row ->
+            val ep = row.episode
+            MiningJobPayload.StremioEpisode(
+                videoId = ep.episodeId,
+                metaType = mediaType,
+                baseId = baseId,
+                showName = showName,
+                episodeTitle = ep.title,
+                season = ep.season,
+                episodeNumber = ep.episode,
             )
-            var mined = 0
-            var failed = 0
-            for (episode in targets) {
-                val outcome = engine.runJob(episode.episodeId, mediaType, baseId, showName,
-                    episodeTitle = episode.title)
-                if (outcome.status == StremioLedgerStatus.MINED) mined++ else failed++
-                val idx = rows.indexOfFirst { it.episode.episodeId == episode.episodeId }
-                if (idx >= 0) runOnUiThread { adapter.notifyItemChanged(idx) }
-            }
-            runOnUiThread {
-                working = false
-                binding.statusLine.text = "extracted $mined, failed $failed — sentences are in the inbox now"
-                loadEpisodes()
-            }
+        }
+        for (row in selectedRows) row.selected = false
+        adapter.notifyDataSetChanged()
+        val added = MiningJobQueue.enqueueStremioEpisodes(this, payloads)
+        if (added > 0) {
+            Toast.makeText(
+                this,
+                getString(R.string.mining_queue_enqueued_toast, added),
+                Toast.LENGTH_SHORT,
+            ).show()
+        } else {
+            Toast.makeText(
+                this,
+                getString(R.string.mining_queue_already_queued_toast),
+                Toast.LENGTH_SHORT,
+            ).show()
         }
     }
 
     private fun confirmDeleteSelected() {
-        if (working) return
+        if (deleting) return
         val targets = rows.filter { it.selected }.map { it.episode }
         if (targets.isEmpty()) {
             Toast.makeText(this, "nothing selected", Toast.LENGTH_SHORT).show()
@@ -453,7 +514,7 @@ class StremioEpisodesActivity : AppCompatActivity() {
     }
 
     private fun confirmDeleteEpisodes(targets: List<MetaEpisode>) {
-        if (working || targets.isEmpty()) return
+        if (deleting || targets.isEmpty()) return
         AlertDialog.Builder(this)
             .setTitle(R.string.stremio_delete_confirm_title)
             .setMessage(getString(R.string.stremio_delete_confirm_message, targets.size))
@@ -465,15 +526,16 @@ class StremioEpisodesActivity : AppCompatActivity() {
     }
 
     private fun deleteEpisodes(targets: List<MetaEpisode>) {
-        if (working) return
-        working = true
+        if (deleting) return
+        deleting = true
         val appCtx = applicationContext
         AppIo.pipeline.execute {
+            val repo = MiningPipelineHolder.repositoryOf(appCtx)
             var totalOccs = 0
             var totalClips = 0
             var clearedCount = 0
             for (ep in targets) {
-                val summary = miningRepository.deleteMinedEpisode(appCtx, ep.episodeId)
+                val summary = repo.deleteMinedEpisode(appCtx, ep.episodeId)
                 totalOccs += summary.occurrencesDeleted
                 totalClips += summary.clipsDeleted
                 if (summary.docsDeleted > 0 || summary.occurrencesDeleted > 0 || summary.clipsDeleted > 0) {
@@ -481,7 +543,7 @@ class StremioEpisodesActivity : AppCompatActivity() {
                 }
             }
             runOnUiThread {
-                working = false
+                deleting = false
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 val msg = getString(
                     R.string.stremio_delete_done,
@@ -491,14 +553,10 @@ class StremioEpisodesActivity : AppCompatActivity() {
                 )
                 binding.statusLine.text = msg
                 Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-                loadEpisodes()
+                refreshLedgerOnly()
             }
         }
     }
-
-    /** The console's only bridge to the extraction engines: the language pipeline config. */
-    private fun miningConfigFor(tag: LanguageTag): PipelineConfig? =
-        MiningPipelineHolder.of(this)?.configFor(tag)
 
     private inner class EpisodeAdapter : RecyclerView.Adapter<EpisodeAdapter.VH>() {
         inner class VH(row: View) : RecyclerView.ViewHolder(row) {
@@ -528,17 +586,24 @@ class StremioEpisodesActivity : AppCompatActivity() {
             holder.check.isChecked = row.selected
             holder.check.setOnCheckedChangeListener { _, checked -> row.selected = checked }
             val ledger = row.ledger
+            val liveJob = latestQueueSnapshot.pendingJobForEpisode(ep.episodeId)
             val minedDocId = ledger?.takeIf { it.status == StremioLedgerStatus.MINED }?.docId
             holder.openIndicator.visibility = if (minedDocId != null) View.VISIBLE else View.GONE
-            holder.status.text = when (ledger?.status) {
-                StremioLedgerStatus.MINED -> "mined ${ledger.cueCount} cues"
-                StremioLedgerStatus.FAILED -> "failed: ${ledger.error?.take(60)} (re-queueable)"
-                StremioLedgerStatus.QUEUED, StremioLedgerStatus.FETCHING,
-                StremioLedgerStatus.PARSING -> "in progress…"
+            holder.status.text = when {
+                liveJob != null && liveJob.status == MiningJobStatus.RUNNING ->
+                    liveJob.progress.stageLabel.ifEmpty { getString(R.string.mining_queue_section_active) }
+                liveJob != null -> getString(R.string.mining_queue_status_queued)
+                ledger?.status == StremioLedgerStatus.MINED -> "mined ${ledger.cueCount} cues"
+                ledger?.status == StremioLedgerStatus.FAILED ->
+                    "failed: ${ledger.error?.take(60)} (re-queueable)"
+                ledger?.status == StremioLedgerStatus.QUEUED ->
+                    getString(R.string.mining_queue_status_queued)
+                ledger?.status == StremioLedgerStatus.FETCHING ||
+                    ledger?.status == StremioLedgerStatus.PARSING -> "in progress…"
                 // unwatched carries NO label (user ruling 2026-11-26); the row stays
                 // queueable regardless - hint was never a gate
-                null -> if (row.watchedHint) "watched" else ""
-                else -> ledger?.status.orEmpty()
+                ledger == null -> if (row.watchedHint) "watched" else ""
+                else -> ledger.status
             }
             holder.itemView.setOnClickListener {
                 // D1a (user ruling 2026-11-28): CheckBox toggles selection independently;

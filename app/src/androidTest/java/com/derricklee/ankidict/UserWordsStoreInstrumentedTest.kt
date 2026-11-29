@@ -6,6 +6,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -117,14 +118,14 @@ class UserWordsStoreInstrumentedTest {
     }
 
     @Test
-    fun upsertUserWord_propagatesToAutoAndUserDict_neverUserOrPick() {
+    fun upsertUserWord_propagatesToAutoUserDictAndLegacyUser_neverPick() {
         seedItem("花子", meaning = "flower child", source = "AUTO")
         seedItem("太郎", meaning = "old gloss", source = "USER_DICT", systemMeaning = "dict gloss")
         seedItem("二郎", meaning = "mine", source = "USER")
         seedItem("三郎", meaning = "kept", picked = "三郎" to "さぶろう", source = "PICK")
         repo.upsertUserWord(LanguageTag.JAPANESE, "花子", "はなこ", "Hanako", null)
         repo.upsertUserWord(LanguageTag.JAPANESE, "太郎", "たろう", "Taro v2", null)
-        repo.upsertUserWord(LanguageTag.JAPANESE, "二郎", "じろう", "should not land", null)
+        repo.upsertUserWord(LanguageTag.JAPANESE, "二郎", "じろう", "Jiro unified", null)
         repo.upsertUserWord(LanguageTag.JAPANESE, "三郎", "さぶろう", "also not", null)
         row("花子").use { c ->
             assertEquals("Hanako", c.getString(0))
@@ -136,7 +137,10 @@ class UserWordsStoreInstrumentedTest {
             assertEquals("Taro v2", c.getString(0))
             assertEquals("dict gloss", c.getString(3)) // existing system_meaning kept
         }
-        row("二郎").use { c -> assertEquals("mine", c.getString(0)) }     // USER untouched
+        row("二郎").use { c ->
+            assertEquals("Jiro unified", c.getString(0))
+            assertEquals("USER_DICT", c.getString(2))
+        }
         row("三郎").use { c -> assertEquals("kept", c.getString(0)) }     // PICK untouched
     }
 
@@ -170,15 +174,20 @@ class UserWordsStoreInstrumentedTest {
     }
 
     @Test
-    fun setItemDefinition_editAndRevert_roundTripThroughUndo() {
+    fun setItemDefinition_syncsToUserWords_andKeepsEntryOnRevert() {
         seedItem("胡蝶", meaning = "butterfly (auto)")
         assertTrue(repo.setItemDefinition(LanguageTag.JAPANESE, ItemType.WORD, "胡蝶", "Shinobu clan"))
         row("胡蝶").use { c ->
             assertEquals("Shinobu clan", c.getString(0))
             assertEquals("Shinobu clan", c.getString(1))  // export mirror
-            assertEquals("USER", c.getString(2))
+            assertEquals("USER_DICT", c.getString(2))     // unified Option A authority
             assertEquals("butterfly (auto)", c.getString(3)) // revert target
         }
+        // Immediately appears in user_words (ユーザー事典)
+        val uw = repo.userWord(LanguageTag.JAPANESE, "胡蝶")
+        assertNotNull("Word View definition must land in user_words", uw)
+        assertEquals("Shinobu clan", uw!!.meaning)
+
         assertEquals(UndoOutcome.UNDONE, UndoManager.undoLatest(repo))
         row("胡蝶").use { c ->
             assertEquals("butterfly (auto)", c.getString(0))
@@ -186,14 +195,40 @@ class UserWordsStoreInstrumentedTest {
             assertNull(c.getString(3))
         }
 
-        // revert flow: edit -> blank save -> back to system_meaning
+        // Edit again -> updates user_words; blank save -> reverts extracted_items while keeping user_words.
         repo.setItemDefinition(LanguageTag.JAPANESE, ItemType.WORD, "胡蝶", "edited again")
+        assertEquals("edited again", repo.userWord(LanguageTag.JAPANESE, "胡蝶")?.meaning)
         repo.setItemDefinition(LanguageTag.JAPANESE, ItemType.WORD, "胡蝶", "")
         row("胡蝶").use { c ->
             assertEquals("butterfly (auto)", c.getString(0))
             assertEquals("AUTO", c.getString(2))
             assertNull(c.getString(1))
         }
+        assertEquals("edited again", repo.userWord(LanguageTag.JAPANESE, "胡蝶")?.meaning)
+    }
+
+    @Test
+    fun migrateUserDefinitionsToUserWords_migratesLegacyWordDefsIdempotently() {
+        seedItem("暗示をかける", meaning = "to plant a suggestion", source = "USER",
+            userDefinition = "to plant a suggestion", systemMeaning = "—")
+        repo.writableDatabase.execSQL(
+            "INSERT INTO extracted_items (language_tag, item_type, expression, kanji, kana, meaning, " +
+                "user_definition, definition_source, system_meaning) VALUES ('JAPANESE', 'GRAMMAR', " +
+                "'〜わけだ', '', '', 'my grammar note', 'my grammar note', 'USER', 'auto')",
+        )
+
+        assertEquals(1, repo.migrateUserDefinitionsToUserWords())
+        val migratedWord = repo.userWord(LanguageTag.JAPANESE, "暗示をかける")
+        assertNotNull(migratedWord)
+        assertEquals("to plant a suggestion", migratedWord!!.meaning)
+        row("暗示をかける").use { c ->
+            assertEquals("USER_DICT", c.getString(2))
+            assertEquals("to plant a suggestion", c.getString(0))
+        }
+        // Grammar USER row stays untouched and out of user_words.
+        assertNull(repo.userWord(LanguageTag.JAPANESE, "〜わけだ"))
+        // Second call is an idempotent no-op.
+        assertEquals(0, repo.migrateUserDefinitionsToUserWords())
     }
 
     @Test
@@ -231,6 +266,77 @@ class UserWordsStoreInstrumentedTest {
         repo.upsertUserWord(LanguageTag.JAPANESE, "累", null, "readded", null)
         // newest memento is now the second delete; entry exists again -> guard fails
         assertEquals(UndoOutcome.GUARD_FAILED, UndoManager.undoLatest(repo))
+    }
+
+    @Test
+    fun getItemDetail_fallsBackToUserWord_andSupportsEditsWithoutCorpusRow() {
+        repo.upsertUserWord(LanguageTag.JAPANESE, "鬼舞辻無惨", "きぶつじむざん", "Muzan", "boss")
+        val detail = repo.getItemDetail(LanguageTag.JAPANESE, ItemType.WORD, "鬼舞辻無惨")
+        assertNotNull("0-occurrence user_words entry must open in single-word view", detail)
+        assertFalse(detail!!.hasExtractedItemRow)
+        assertTrue(detail.isUserDictionaryWord)
+        assertEquals("鬼舞辻無惨", detail.kanji)
+        assertEquals("きぶつじむざん", detail.kana)
+        assertEquals("Muzan", detail.meaning)
+        assertEquals("boss", detail.userNotes)
+        assertEquals(DefinitionSource.USER_DICT, detail.definitionSource)
+        assertEquals(0, detail.occurrenceCount)
+
+        // Definition, reading, and notes edits all persist directly to user_words.
+        assertTrue(repo.setItemDefinition(LanguageTag.JAPANESE, ItemType.WORD, "鬼舞辻無惨", "Demon King"))
+        assertTrue(repo.setUserWordReading(LanguageTag.JAPANESE, "鬼舞辻無惨", "キブツジムザン"))
+        repo.setUserNotes(LanguageTag.JAPANESE, ItemType.WORD, "鬼舞辻無惨", "final boss")
+
+        val refreshed = repo.getItemDetail(LanguageTag.JAPANESE, ItemType.WORD, "鬼舞辻無惨")!!
+        assertEquals("Demon King", refreshed.meaning)
+        assertEquals("きぶつじむざん", refreshed.kana)
+        assertEquals("final boss", refreshed.userNotes)
+    }
+
+    @Test
+    fun getItemDetail_populatesLiveUnlinkedSentences_forUserWords() {
+        // Seed a mined sentence containing 暗示をかける, currently only linked to fragment 暗示.
+        repo.upsertPhoto(
+            ScrapedPhoto(
+                mediaStoreId = 77L,
+                contentUri = "content://test/77",
+                dateAdded = 1000L,
+                languageTag = LanguageTag.JAPANESE,
+                extractedText = "彼に暗示をかけるつもりだ。",
+                ocrBlocksJson = null,
+                status = PhotoStatus.KEEP,
+            ),
+        )
+        seedItem("暗示", meaning = "hint")
+        repo.insertOccurrence(
+            languageTag = LanguageTag.JAPANESE,
+            itemType = ItemType.WORD,
+            expression = "暗示",
+            photoId = 77L,
+            sentence = "彼に暗示をかけるつもりだ。",
+            createdAt = 1000L,
+        )
+
+        repo.upsertUserWord(LanguageTag.JAPANESE, "暗示をかける", "あんじをかける", "to plant a suggestion", null)
+        val beforeLink = repo.getItemDetail(LanguageTag.JAPANESE, ItemType.WORD, "暗示をかける")!!
+        assertEquals(0, beforeLink.matchedSentences.size)
+        assertEquals(1, beforeLink.unlinkedSentences.size)
+        assertEquals("彼に暗示をかけるつもりだ。", beforeLink.unlinkedSentences.first().sentence)
+        assertEquals(77L, beforeLink.unlinkedSentences.first().photoId)
+
+        // Once linked as an occurrence, it moves from unlinkedSentences to matchedSentences.
+        seedItem("暗示をかける", meaning = "to plant a suggestion", source = "USER_DICT")
+        repo.insertOccurrence(
+            languageTag = LanguageTag.JAPANESE,
+            itemType = ItemType.WORD,
+            expression = "暗示をかける",
+            photoId = 77L,
+            sentence = "彼に暗示をかけるつもりだ。",
+            createdAt = 1000L,
+        )
+        val afterLink = repo.getItemDetail(LanguageTag.JAPANESE, ItemType.WORD, "暗示をかける")!!
+        assertEquals(1, afterLink.matchedSentences.size)
+        assertTrue("linked sentence must no longer appear in unlinkedSentences", afterLink.unlinkedSentences.isEmpty())
     }
 
     companion object {

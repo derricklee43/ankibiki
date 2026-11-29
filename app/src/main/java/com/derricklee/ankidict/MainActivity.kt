@@ -47,7 +47,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var syncService: HanziWordSyncService
     private lateinit var settingsRepository: SettingsRepository
     private lateinit var miningRepository: MiningRepository
-    private lateinit var miningPipelineRunner: MiningPipelineRunner
+    private lateinit var miningBannerController: MiningProgressBannerController
+    private var lastObservedQueueFinishedSeq: Long = 0L
     private lateinit var adapter: SearchResultAdapter
 
     private lateinit var recentPhotosAdapter: PhotoThumbnailAdapter
@@ -55,10 +56,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var recentWordsAdapter: ExtractedOccurrenceAdapter
     private lateinit var recentGrammarAdapter: ExtractedOccurrenceAdapter
     private lateinit var dictWordsAdapter: WordDefinitionAdapter
+    private lateinit var dictFoldersAdapter: FolderAdapter
     private lateinit var userDictionaryController: UserDictionaryController
     private var currentRecentPhotos: List<ScrapedPhoto> = emptyList()
     private var dictWordRows: List<WordDefinitionRow> = emptyList()
-    private var dictTabIndex: Int = 0 // 0 = 単語, 1 = ユーザー事典
+    private var dictFolders: List<WordFolder> = emptyList()
+    private var dictTabIndex: Int = 0 // 0 = 単語, 1 = ユーザー事典, 2 = フォルダー
 
     private val searchHandler = Handler(Looper.getMainLooper())
     private var pendingSearch: Runnable? = null
@@ -132,12 +135,28 @@ class MainActivity : AppCompatActivity() {
                 maintPrefs.edit().putBoolean("strip_lrm_entities_v1", true).apply()
             }
         }
-        miningPipelineRunner = MiningPipelineRunner.createDefault(
-            context = this,
-            miningRepository = miningRepository,
-            dictionaryRepository = dictionaryRepository,
-            shinjitaiRepository = shinjitaiRepository,
-            hskRepository = hskRepository,
+        // One-time migration (2026-11-28, Option A): bring existing Word View definitions
+        // (definition_source = 'USER' on WORD items) into user_words so ユーザー事典 and
+        // Word View share one authoritative data model.
+        if (!maintPrefs.getBoolean("sync_user_defs_to_user_words_v1", false)) {
+            miningExecutor.execute {
+                val migrated = runCatching { miningRepository.migrateUserDefinitionsToUserWords() }.getOrDefault(0)
+                maintPrefs.edit().putBoolean("sync_user_defs_to_user_words_v1", true).apply()
+                if (migrated > 0) {
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed && binding.dictionaryContainer.visibility == View.VISIBLE) {
+                            refreshDictionaryTab()
+                        }
+                    }
+                }
+            }
+        }
+        MiningJobQueue.recoverInterruptedIfNeeded(this)
+        lastObservedQueueFinishedSeq = MiningJobQueue.snapshot().finishedSeq
+        miningBannerController = MiningProgressBannerController(
+            activity = this,
+            binding = binding.miningProgressBanner,
+            onSnapshot = ::onMiningQueueSnapshot,
         )
         adapter = SearchResultAdapter(AudioRepository(this)) { clickedChar ->
             binding.bottomNav.selectedItemId = R.id.nav_lookup
@@ -189,6 +208,16 @@ class MainActivity : AppCompatActivity() {
             binding.lookupContainer.visibility = View.VISIBLE
             binding.mineContainer.visibility = View.GONE
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        miningBannerController.start()
+    }
+
+    override fun onStop() {
+        miningBannerController.stop()
+        super.onStop()
     }
 
     override fun onResume() {
@@ -322,6 +351,14 @@ class MainActivity : AppCompatActivity() {
         binding.dictWordsRecyclerView.layoutManager = LinearLayoutManager(this)
         binding.dictWordsRecyclerView.adapter = dictWordsAdapter
 
+        dictFoldersAdapter = FolderAdapter(
+            onCreateFolder = { showCreateFolderDialog() },
+            onOpenFolder = { folder -> showFolderWordsDialog(folder) },
+            onDeleteFolder = { folder -> confirmDeleteFolder(folder) },
+        )
+        binding.dictFoldersRecyclerView.layoutManager = LinearLayoutManager(this)
+        binding.dictFoldersRecyclerView.adapter = dictFoldersAdapter
+
         userDictionaryController = UserDictionaryController(
             activity = this,
             miningRepository = miningRepository,
@@ -341,6 +378,9 @@ class MainActivity : AppCompatActivity() {
         binding.dictionaryTabs.addTab(
             binding.dictionaryTabs.newTab().setText(getString(R.string.user_dictionary_title)),
         )
+        binding.dictionaryTabs.addTab(
+            binding.dictionaryTabs.newTab().setText(getString(R.string.tab_folders)),
+        )
         binding.dictionaryTabs.addOnTabSelectedListener(
             object : com.google.android.material.tabs.TabLayout.OnTabSelectedListener {
                 override fun onTabSelected(tab: com.google.android.material.tabs.TabLayout.Tab) {
@@ -357,6 +397,7 @@ class MainActivity : AppCompatActivity() {
             override fun afterTextChanged(s: Editable?) {
                 val q = s?.toString().orEmpty()
                 renderDictionaryWords()
+                renderDictionaryFolders()
                 userDictionaryController.setFilterQuery(q)
             }
         })
@@ -364,19 +405,129 @@ class MainActivity : AppCompatActivity() {
 
     private fun selectDictionarySubTab(position: Int) {
         dictTabIndex = position
-        val isWords = position == 0
-        binding.dictWordsPanel.visibility = if (isWords) View.VISIBLE else View.GONE
-        binding.dictUserPanel.visibility = if (isWords) View.GONE else View.VISIBLE
-        binding.dictAddUserWordButton.visibility = if (isWords) View.GONE else View.VISIBLE
+        binding.dictWordsPanel.visibility = if (position == 0) View.VISIBLE else View.GONE
+        binding.dictUserPanel.visibility = if (position == 1) View.VISIBLE else View.GONE
+        binding.dictAddUserWordButton.visibility = if (position == 1) View.VISIBLE else View.GONE
+        binding.dictFoldersPanel.visibility = if (position == 2) View.VISIBLE else View.GONE
         refreshDictionaryTab()
     }
 
     private fun refreshDictionaryTab() {
-        if (dictTabIndex == 0) {
-            loadDictionaryWords()
-        } else {
-            userDictionaryController.loadEntries()
+        when (dictTabIndex) {
+            0 -> loadDictionaryWords()
+            1 -> userDictionaryController.loadEntries()
+            else -> loadDictionaryFolders()
         }
+    }
+
+    private fun loadDictionaryFolders() {
+        miningExecutor.execute {
+            val folders = miningRepository.listWordFolders()
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                dictFolders = folders
+                renderDictionaryFolders()
+            }
+        }
+    }
+
+    private fun renderDictionaryFolders() {
+        val query = binding.dictSearchEditText.text?.toString().orEmpty().trim()
+        val shown = if (query.isEmpty()) {
+            dictFolders
+        } else {
+            dictFolders.filter { it.name.contains(query, ignoreCase = true) }
+        }
+        dictFoldersAdapter.submitList(shown)
+    }
+
+    private fun showCreateFolderDialog() {
+        val input = android.widget.EditText(this).apply {
+            hint = getString(R.string.folder_name_hint)
+            maxLines = 2
+        }
+        val toggle = android.widget.Switch(this).apply {
+            text = getString(R.string.folder_skip_inbox_label)
+            setPadding(0, (8 * resources.displayMetrics.density).toInt(), 0, 0)
+        }
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        val container = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, 0)
+            addView(
+                input,
+                android.widget.LinearLayout.LayoutParams(
+                    android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+            addView(
+                toggle,
+                android.widget.LinearLayout.LayoutParams(
+                    android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+        }
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(R.string.folder_create_button)
+            .setView(container)
+            .setPositiveButton(R.string.btn_save_text) { _, _ ->
+                val name = input.text.toString().trim()
+                if (name.isEmpty()) return@setPositiveButton
+                miningExecutor.execute {
+                    miningRepository.createWordFolder(name, toggle.isChecked)
+                    runOnUiThread { if (!isFinishing && !isDestroyed) loadDictionaryFolders() }
+                }
+            }
+            .setNegativeButton(R.string.btn_cancel, null)
+            .show()
+    }
+
+    private fun showFolderWordsDialog(folder: WordFolder) {
+        miningExecutor.execute {
+            val rows = miningRepository.listWordRowsInFolder(folder.id, LanguageTag.JAPANESE, itemType = null)
+            val labels = rows.map { r ->
+                buildString {
+                    append(r.expression)
+                    r.kana?.takeIf { it.isNotBlank() }?.let { append("　").append(it) }
+                    append(" — ")
+                    append(r.meaning.ifBlank { "—" })
+                }
+            }.toTypedArray()
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                androidx.appcompat.app.AlertDialog.Builder(this)
+                    .setTitle(folder.name)
+                    .setItems(labels) { _, which ->
+                        val row = rows[which]
+                        startActivity(
+                            WordGrammarDetailActivity.newIntent(
+                                context = this,
+                                occurrenceId = row.occurrenceId,
+                                languageTag = row.languageTag,
+                                itemType = row.itemType,
+                                expression = row.expression,
+                            ),
+                        )
+                    }
+                    .setNegativeButton(R.string.btn_cancel, null)
+                    .show()
+            }
+        }
+    }
+
+    private fun confirmDeleteFolder(folder: WordFolder) {
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setMessage(R.string.folder_delete_title)
+            .setPositiveButton(R.string.word_editor_delete) { _, _ ->
+                miningExecutor.execute {
+                    miningRepository.deleteWordFolder(folder.id)
+                    runOnUiThread { if (!isFinishing && !isDestroyed) loadDictionaryFolders() }
+                }
+            }
+            .setNegativeButton(R.string.btn_cancel, null)
+            .show()
     }
 
     private fun loadDictionaryWords() {
@@ -721,6 +872,22 @@ class MainActivity : AppCompatActivity() {
         }
     }.getOrNull()
 
+    private fun onMiningQueueSnapshot(snapshot: MiningQueueSnapshot) {
+        val photoPending = snapshot.isPhotoScanPending()
+        binding.scanButton.isEnabled = !photoPending
+        binding.scanButton.setText(
+            if (photoPending) R.string.scan_in_progress else R.string.btn_scan_photos,
+        )
+        if (snapshot.finishedSeq != lastObservedQueueFinishedSeq) {
+            lastObservedQueueFinishedSeq = snapshot.finishedSeq
+            if (binding.mineContainer.visibility == View.VISIBLE) {
+                refreshMiningDashboard()
+            } else if (binding.dictionaryContainer.visibility == View.VISIBLE) {
+                refreshDictionaryTab()
+            }
+        }
+    }
+
     private fun runPhotoScan() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_IMAGES) !=
             PackageManager.PERMISSION_GRANTED
@@ -732,39 +899,8 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        binding.scanButton.isEnabled = false
-        binding.scanButton.setText(R.string.scan_in_progress)
-
-        scanExecutor.execute {
-            val outcome = runCatching { miningPipelineRunner.runScanBatch() }
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                binding.scanButton.isEnabled = true
-                binding.scanButton.setText(R.string.btn_scan_photos)
-                outcome.fold(
-                    onSuccess = { summary ->
-                        refreshMiningDashboard()
-                        val msg = if (summary.scannedCount == 0) {
-                            getString(R.string.scan_no_new_photos)
-                        } else {
-                            getString(
-                                R.string.scan_complete_toast,
-                                summary.scannedCount,
-                                summary.keptCount,
-                                summary.newOccurrencesCount,
-                            )
-                        }
-                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-                    },
-                    onFailure = { error ->
-                        Toast.makeText(
-                            this,
-                            getString(R.string.scan_failed_toast, error.message ?: "unknown"),
-                            Toast.LENGTH_LONG,
-                        ).show()
-                    },
-                )
-            }
+        if (MiningJobQueue.enqueuePhotoScan(this)) {
+            Toast.makeText(this, R.string.mining_queue_photo_scan_enqueued, Toast.LENGTH_SHORT).show()
         }
     }
 

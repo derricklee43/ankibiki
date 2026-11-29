@@ -83,6 +83,14 @@ class UserDictionaryActivity : AppCompatActivity() {
         controller.loadEntries()
     }
 
+    override fun onResume() {
+        super.onResume()
+        controller.loadEntries()
+        UndoUi.maybeShow(findViewById(android.R.id.content), miningRepository) {
+            controller.loadEntries()
+        }
+    }
+
     override fun onDestroy() {
         miningRepository.close()
         super.onDestroy()

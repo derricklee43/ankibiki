@@ -34,5 +34,9 @@ object AppIo {
 
     val pipeline: ExecutorService = lane(1, 1, 0, "pipeline")
 
+    /** Dedicated single-thread lane for lazy video slicing / probing (Q3a) so frame+audio
+     *  extraction never stalls behind queued photo/episode mining jobs on [pipeline]. */
+    val media: ExecutorService = lane(1, 1, 0, "media")
+
     val thumbnails: ExecutorService = lane(3, 3, 30, "thumb")
 }

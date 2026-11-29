@@ -15,7 +15,17 @@ class MiningPipelineRunner(
     /** v14 console hook: the language pipeline configs, read-only (StremioExtractionEngine). */
     internal fun configFor(tag: LanguageTag): PipelineConfig? = pipelineConfigs[tag]
 
-    fun runScanBatch(): ScanSummary {
+    data class PhotoScanProgress(
+        val completed: Int,
+        val total: Int,
+        val stageLabel: String,
+    )
+
+    fun runScanBatch(
+        onProgress: (PhotoScanProgress) -> Unit = {},
+        isCancelled: () -> Boolean = { false },
+    ): ScanSummary {
+        onProgress(PhotoScanProgress(0, 0, "未スキャン写真を確認中…"))
         val discovered = photoSource.findUnprocessedPhotos(discoveryConfig)
         if (discovered.isEmpty()) {
             return ScanSummary(
@@ -33,12 +43,16 @@ class MiningPipelineRunner(
             compareBy<PhotoCandidate> { it.dateAdded }.thenBy { it.mediaStoreId },
         )
 
+        var processedCount = 0
         var keptCount = 0
         var duplicateCount = 0
         var ignoredCount = 0
         var newOccurrencesCount = 0
+        val total = orderedCandidates.size
+        onProgress(PhotoScanProgress(0, total, "OCR 0/$total"))
 
         for (candidate in orderedCandidates) {
+            if (isCancelled()) break
             val prepared = imagePreprocessor.prepare(candidate, defaultPreprocessConfig)
             if (prepared == null) {
                 miningRepository.upsertPhoto(
@@ -53,6 +67,8 @@ class MiningPipelineRunner(
                     ),
                 )
                 ignoredCount++
+                processedCount++
+                onProgress(PhotoScanProgress(processedCount, total, "OCR $processedCount/$total"))
                 continue
             }
 
@@ -71,10 +87,12 @@ class MiningPipelineRunner(
                     prepared.bitmap.recycle()
                 }
             }
+            processedCount++
+            onProgress(PhotoScanProgress(processedCount, total, "OCR $processedCount/$total"))
         }
 
         return ScanSummary(
-            scannedCount = orderedCandidates.size,
+            scannedCount = processedCount,
             keptCount = keptCount,
             duplicateCount = duplicateCount,
             ignoredCount = ignoredCount,

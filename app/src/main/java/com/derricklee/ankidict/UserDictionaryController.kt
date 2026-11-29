@@ -90,7 +90,17 @@ class UserDictionaryController(
             text = rowText.toString()
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
-        row.setOnClickListener { showEntryDialog(entry) }
+        row.setOnClickListener {
+            activity.startActivity(
+                WordGrammarDetailActivity.newIntent(
+                    context = activity,
+                    occurrenceId = -1L,
+                    languageTag = LanguageTag.JAPANESE,
+                    itemType = ItemType.WORD,
+                    expression = entry.expression,
+                ),
+            )
+        }
         return row
     }
 

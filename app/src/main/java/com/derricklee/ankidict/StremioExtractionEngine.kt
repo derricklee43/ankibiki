@@ -28,6 +28,12 @@ class StremioExtractionEngine(
     private val jimaku: JimakuClient? = null,
 ) {
 
+    data class EpisodeProgress(
+        val completed: Int,
+        val total: Int,
+        val stageLabel: String,
+    )
+
     data class Outcome(
         val status: String,
         val videoId: String,
@@ -35,6 +41,7 @@ class StremioExtractionEngine(
         val cuesStored: Int,
         val occurrencesCreated: Int,
         val error: String? = null,
+        val cancelled: Boolean = false,
     )
 
     fun runJob(
@@ -45,12 +52,16 @@ class StremioExtractionEngine(
         /** Cinemeta episode name (StremioEpisodesActivity has it on the row); persisted
          *  into the media ref attrs so the single-sentence view can show series + episode. */
         episodeTitle: String? = null,
+        onProgress: (EpisodeProgress) -> Unit = {},
+        isCancelled: () -> Boolean = { false },
     ): Outcome {
         val settings = repo.stremioSettingsFor(videoId, baseId)
         val generation = Generation.of(settings)
         return try {
+            if (isCancelled()) return cancelJob(videoId, generation, docId = null)
             repo.upsertStremioLedger(videoId, generation, StremioLedgerStatus.FETCHING,
                 now = now())
+            onProgress(EpisodeProgress(0, 0, "字幕を取得中…"))
             val addons = addonsProvider()
             if (settings.subtitleLang.isBlank()) {
                 return fail(videoId, generation,
@@ -125,11 +136,13 @@ class StremioExtractionEngine(
             val choice = selectChoice(settings, choices, videoId)
 
             val text = AddonResources(transport).fetchSubtitleText(choice.fileUrl)
+            if (isCancelled()) return cancelJob(videoId, generation, docId = null)
             if (text.isBlank()) return fail(videoId, generation, "empty subtitle file")
             val fileHash = sha256(text)
 
             repo.upsertStremioLedger(videoId, generation, StremioLedgerStatus.PARSING,
                 now = now())
+            onProgress(EpisodeProgress(0, 0, "字幕を解析中…"))
             val rawCues = SubtitleParser.parse(choice.releaseName, text)
             val cues = SubtitleParser.shifted(rawCues, settings.offsetMs)
                 .filter { it.text.isNotBlank() }
@@ -186,7 +199,9 @@ class StremioExtractionEngine(
             // (backup_bundle.py + adb pulls).
             val memo = CorpusInsertion.InsertionMemo()
             var idx = 0
+            onProgress(EpisodeProgress(0, cues.size, "解析中 0/${cues.size}"))
             while (idx < cues.size) {
+                if (isCancelled()) return cancelJob(videoId, generation, docId = docId)
                 val slice = cues.subList(idx, minOf(idx + CUE_BATCH, cues.size))
                 val batch = slice.map { cue ->
                     cue.text to CorpusInsertion.analyzeCandidates(config, cue.text)
@@ -197,6 +212,7 @@ class StremioExtractionEngine(
                     hasLink = { t, e -> repo.hasLinkedAnkiCard(config.tag, t, e) },
                     memo = memo,
                 )
+                if (isCancelled()) return cancelJob(videoId, generation, docId = docId)
                 repo.inTransaction {
                     occurrences += CorpusInsertion.applyInsertions(
                         repo, config, plan, mediaId = mediaRefId, photoId = null,
@@ -204,8 +220,11 @@ class StremioExtractionEngine(
                     )
                 }
                 idx += CUE_BATCH
+                val done = minOf(idx, cues.size)
+                onProgress(EpisodeProgress(done, cues.size, "解析中 $done/${cues.size}"))
             }
 
+            if (isCancelled()) return cancelJob(videoId, generation, docId = docId)
             observeFileIdentity(videoId, generation, docId, metaType, addons)
 
             repo.upsertStremioLedger(
@@ -216,6 +235,26 @@ class StremioExtractionEngine(
         } catch (e: Exception) {
             fail(videoId, generation, "${e.javaClass.simpleName}: ${e.message?.take(160)}")
         }
+    }
+
+    private fun cancelJob(videoId: String, generation: String, docId: Long?): Outcome {
+        runCatching {
+            if (docId != null) {
+                repo.deleteStremioOccurrencesForDoc(docId)
+            }
+            repo.upsertStremioLedger(
+                videoId, generation, StremioLedgerStatus.FAILED, error = "cancelled", now = now(),
+            )
+        }
+        return Outcome(
+            status = StremioLedgerStatus.FAILED,
+            videoId = videoId,
+            docId = null,
+            cuesStored = 0,
+            occurrencesCreated = 0,
+            error = "cancelled",
+            cancelled = true,
+        )
     }
 
     private fun fail(videoId: String, generation: String, error: String): Outcome {

@@ -937,8 +937,9 @@ fun MiningRepository.getCanonicalItemDefinitions(
 fun MiningRepository.listWordRowsInFolder(
     folderId: Long,
     languageTag: LanguageTag,
-    itemType: ItemType,
+    itemType: ItemType? = null,
 ): List<WordDefinitionRow> {
+    val typeClause = if (itemType != null) " AND i.item_type = ?" else ""
     val sql = """
         SELECT
             i.expression,
@@ -960,7 +961,8 @@ fun MiningRepository.listWordRowsInFolder(
                   AND o2.state IN ('UNSEEN', 'SEEN')
                   AND (m2.kind <> 'photo' OR p2.status = 'KEEP')
             ) AS occurrence_count,
-            IFNULL(l.latest_id, -1)
+            IFNULL(l.latest_id, -1),
+            i.item_type
         FROM extracted_items i
         LEFT JOIN (
             SELECT o.language_tag AS lt, o.item_type AS it, o.expression AS ex,
@@ -972,17 +974,24 @@ fun MiningRepository.listWordRowsInFolder(
             GROUP BY o.language_tag, o.item_type, o.expression
         ) l
           ON l.lt = i.language_tag AND l.it = i.item_type AND l.ex = i.expression
-        WHERE i.folder_id = ? AND i.language_tag = ? AND i.item_type = ?
+        WHERE i.folder_id = ? AND i.language_tag = ?$typeClause
           AND i.visibility_state != 'ARCHIVED'
     """.trimIndent()
+    val args = if (itemType != null) {
+        arrayOf(folderId.toString(), languageTag.name, itemType.name)
+    } else {
+        arrayOf(folderId.toString(), languageTag.name)
+    }
     val results = mutableListOf<WordDefinitionRow>()
-    readableDatabase.rawQuery(sql, arrayOf(folderId.toString(), languageTag.name, itemType.name)).use { cursor ->
+    readableDatabase.rawQuery(sql, args).use { cursor ->
         while (cursor.moveToNext()) {
+            val rowItemType = runCatching { ItemType.valueOf(cursor.getString(7)) }
+                .getOrDefault(itemType ?: ItemType.WORD)
             results.add(
                 WordDefinitionRow(
                     occurrenceId = cursor.getLong(6),
                     languageTag = languageTag,
-                    itemType = itemType,
+                    itemType = rowItemType,
                     expression = cursor.getString(0),
                     kana = cursor.getStringOrNull(1),
                     meaning = cursor.getString(2) ?: "",
@@ -1020,56 +1029,77 @@ fun MiningRepository.getItemDetail(
         arrayOf(languageTag.name, itemType.name, expression),
     )
 
-    val kanji: String
-    val kana: String
-    val meaning: String
-    val levelBadge: String?
-    val corpusRank: Int?
-    val ankiAccountId: String?
-    val deckId: Long?
-    val deckName: String?
-    val ankiNoteId: Long?
-    val isHidden: Boolean
-    val visibility: ItemVisibility
-    val userDefinition: String?
-    val userNotes: String?
-    val folderId: Long?
-    val pickedHeadword: String?
-    val pickedReading: String?
+    val userWord = if (itemType == ItemType.WORD) {
+        runCatching { userWord(languageTag, expression) }.getOrNull()
+    } else {
+        null
+    }
+
+    var hasExtractedItemRow = false
+    var kanji = ""
+    var kana = ""
+    var meaning = ""
+    var levelBadge: String? = null
+    var corpusRank: Int? = null
+    var ankiAccountId: String? = null
+    var deckId: Long? = null
+    var deckName: String? = null
+    var ankiNoteId: Long? = null
+    var isHidden = false
+    var visibility = ItemVisibility.ACTIVE
+    var userDefinition: String? = null
+    var userNotes: String? = null
+    var folderId: Long? = null
+    var pickedHeadword: String? = null
+    var pickedReading: String? = null
     // v16: guarded for hand-built partial DBs (schema-versioning rule 8)
-    val definitionSourceName: String?
-    val systemMeaning: String?
+    var definitionSourceName: String? = null
+    var systemMeaning: String? = null
 
     itemCursor.use { c ->
-        if (!c.moveToFirst()) return null
-        val rawKanji = c.getString(0)
-        kanji = if (expression.any { MlKitImageTagger.isCjkIdeograph(it) } &&
-            rawKanji.any { MlKitImageTagger.isCjkIdeograph(it) }
-        ) {
-            rawKanji
-        } else {
-            ""
+        if (c.moveToFirst()) {
+            hasExtractedItemRow = true
+            val rawKanji = c.getString(0)
+            kanji = if (expression.any { MlKitImageTagger.isCjkIdeograph(it) } &&
+                rawKanji.any { MlKitImageTagger.isCjkIdeograph(it) }
+            ) {
+                rawKanji
+            } else {
+                ""
+            }
+            kana = c.getString(1)
+            meaning = c.getString(2)
+            levelBadge = c.getStringOrNull(3)
+            corpusRank = c.getIntOrNull(4)
+            ankiAccountId = c.getStringOrNull(5)
+            deckId = c.getLongOrNull(6)
+            deckName = c.getStringOrNull(7)
+            ankiNoteId = c.getLongOrNull(8)
+            isHidden = c.getInt(9) != 0
+            val rawVis = c.getStringOrNull(10)
+            visibility = runCatching {
+                if (rawVis != null) ItemVisibility.valueOf(rawVis) else null
+            }.getOrNull() ?: if (isHidden) ItemVisibility.HIDDEN else ItemVisibility.ACTIVE
+            userDefinition = c.getStringOrNull(11)
+            userNotes = c.getStringOrNull(12)
+            folderId = c.getLongOrNull(13)
+            pickedHeadword = c.getStringOrNull(14)
+            pickedReading = c.getStringOrNull(15)
+            definitionSourceName = if (c.columnCount > 16) c.getStringOrNull(16) else null
+            systemMeaning = if (c.columnCount > 17) c.getStringOrNull(17) else null
         }
-        kana = c.getString(1)
-        meaning = c.getString(2)
-        levelBadge = c.getStringOrNull(3)
-        corpusRank = c.getIntOrNull(4)
-        ankiAccountId = c.getStringOrNull(5)
-        deckId = c.getLongOrNull(6)
-        deckName = c.getStringOrNull(7)
-        ankiNoteId = c.getLongOrNull(8)
-        isHidden = c.getInt(9) != 0
-        val rawVis = c.getStringOrNull(10)
-        visibility = runCatching {
-            if (rawVis != null) ItemVisibility.valueOf(rawVis) else null
-        }.getOrNull() ?: if (isHidden) ItemVisibility.HIDDEN else ItemVisibility.ACTIVE
-        userDefinition = c.getStringOrNull(11)
-        userNotes = c.getStringOrNull(12)
-        folderId = c.getLongOrNull(13)
-        pickedHeadword = c.getStringOrNull(14)
-        pickedReading = c.getStringOrNull(15)
-        definitionSourceName = if (c.columnCount > 16) c.getStringOrNull(16) else null
-        systemMeaning = if (c.columnCount > 17) c.getStringOrNull(17) else null
+    }
+
+    if (!hasExtractedItemRow) {
+        if (userWord == null) return null
+        kanji = if (expression.any { MlKitImageTagger.isCjkIdeograph(it) }) expression else ""
+        kana = userWord.readingKana.orEmpty()
+        meaning = userWord.meaning
+        userDefinition = userWord.meaning.takeIf { it.isNotBlank() }
+        userNotes = userWord.notes
+        definitionSourceName = DefinitionSource.USER_DICT.name
+    } else if (userNotes.isNullOrBlank() && !userWord?.notes.isNullOrBlank()) {
+        userNotes = userWord?.notes
     }
     val folderName = folderId?.let { id ->
         db.rawQuery("SELECT name FROM word_folders WHERE id = ?", arrayOf(id.toString()))
@@ -1160,6 +1190,13 @@ fun MiningRepository.getItemDetail(
             ?: kind
     }
 
+    val unlinkedSentences = if (userWord != null) {
+        val linkedKeys = matchedSentences.mapTo(HashSet()) { it.mediaId to it.sentence }
+        findUnlinkedSentencesContaining(languageTag, expression, linkedKeys)
+    } else {
+        emptyList()
+    }
+
     return ExtractedItemDetail(
         languageTag = languageTag,
         itemType = itemType,
@@ -1190,7 +1227,85 @@ fun MiningRepository.getItemDetail(
         }.getOrDefault(DefinitionSource.AUTO),
         systemMeaning = systemMeaning,
         mediaSources = mediaSources,
+        hasExtractedItemRow = hasExtractedItemRow,
+        isUserDictionaryWord = userWord != null,
+        unlinkedSentences = unlinkedSentences,
     )
+}
+
+/**
+ * Live reverse-lookup of mined corpus sentences containing [expression] that are NOT yet
+ * linked as active `item_occurrences` for this word (photos + Stremio video cues).
+ * Pure read-only scan via SQLite `instr()`; zero DB writes.
+ */
+fun MiningRepository.findUnlinkedSentencesContaining(
+    languageTag: LanguageTag,
+    expression: String,
+    alreadyLinkedKeys: Set<Pair<Long, String>> = emptySet(),
+): List<MatchedSentence> {
+    if (expression.isBlank()) return emptyList()
+    val out = ArrayList<MatchedSentence>()
+    val seen = HashSet<Pair<Long, String>>(alreadyLinkedKeys)
+
+    // 1. Active occurrence sentences across photos + Stremio episodes where `expression` appears.
+    for (scope in runCatching { findActiveSentenceScopesContaining(languageTag, expression) }.getOrDefault(emptyList())) {
+        val mid = scope.mediaId ?: continue
+        val text = scope.sentence.trim()
+        if (text.isEmpty() || !seen.add(mid to text)) continue
+        out.add(
+            MatchedSentence(
+                occurrenceId = -1L,
+                photoId = scope.photoId ?: -1L,
+                sentence = text,
+                createdAt = scope.existingCreatedAt ?: 0L,
+                mediaKind = if (scope.photoId != null) "photo" else "video_cues",
+                mediaId = mid,
+            ),
+        )
+    }
+
+    // 2. Zero-candidate KEEP photo lines containing `expression`.
+    for ((photoId, extractedText, dateAdded) in runCatching { findKeepPhotosContaining(languageTag, expression) }.getOrDefault(emptyList())) {
+        val mid = runCatching { findMediaRefId("photo", photoId) }.getOrNull() ?: -1L
+        val lines = extractedText.split('\n').map { it.trim() }.filter { it.isNotEmpty() && it.contains(expression) }
+        for (line in lines) {
+            if (mid >= 0L) {
+                if (!seen.add(mid to line)) continue
+                if (runCatching { hasAnyOccurrenceForMediaSentence(mid, line) }.getOrDefault(false)) continue
+            } else {
+                if (!seen.add((-photoId - 100L) to line)) continue
+            }
+            out.add(
+                MatchedSentence(
+                    occurrenceId = -1L,
+                    photoId = photoId,
+                    sentence = line,
+                    createdAt = dateAdded,
+                    mediaKind = "photo",
+                    mediaId = mid,
+                ),
+            )
+        }
+    }
+
+    // 3. Zero-candidate active Stremio subtitle cues containing `expression`.
+    for (scope in runCatching { findZeroCandidateStremioCues(languageTag, expression) }.getOrDefault(emptyList())) {
+        val mid = scope.mediaId ?: continue
+        val text = scope.sentence.trim()
+        if (text.isEmpty() || !seen.add(mid to text)) continue
+        out.add(
+            MatchedSentence(
+                occurrenceId = -1L,
+                photoId = -1L,
+                sentence = text,
+                createdAt = scope.existingCreatedAt ?: 0L,
+                mediaKind = "video_cues",
+                mediaId = mid,
+            ),
+        )
+    }
+
+    return out
 }
 
 /** Saved field mapping for one (deck, card type); absent rows read as unbound. */

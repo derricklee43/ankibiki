@@ -373,4 +373,36 @@
     <string name="sentence_context_match_indicator">%1$d / %2$d 箇所目 · %3$s</string>
     <string name="sentence_context_prev_match">前の箇所</string>
     <string name="sentence_context_next_match">次の箇所</string>
+    <!-- Mining progress bar & process-wide job queue (docs/mining-progress-queue-design.md) -->
+    <string name="mining_job_photo_scan">写真スキャン</string>
+    <string name="mining_job_photo_result">%1$d枚スキャン · %2$d枚保存 · %3$d件抽出</string>
+    <string name="mining_job_episode_result">%1$d行 · %2$d件抽出</string>
+    <string name="mining_queue_cancelling">キャンセル中…</string>
+    <string name="mining_queue_waiting_badge">+%1$d 待機</string>
+    <string name="mining_queue_banner_done">採掘完了: %1$s</string>
+    <string name="mining_queue_banner_failed">採掘失敗 %1$d件 — タップして確認</string>
+    <string name="mining_queue_banner_cancelled">キャンセル済み: %1$s</string>
+    <string name="mining_queue_sheet_title">採掘キュー</string>
+    <string name="mining_queue_section_active">実行中</string>
+    <string name="mining_queue_section_queued">待機中 (%1$d件)</string>
+    <string name="mining_queue_section_recent">最近の履歴</string>
+    <string name="mining_queue_empty">実行中または最近の採掘ジョブはありません</string>
+    <string name="mining_queue_cancel">キャンセル</string>
+    <string name="mining_queue_cancel_all">すべてキャンセル</string>
+    <string name="mining_queue_retry">再試行</string>
+    <string name="mining_queue_clear_history">履歴をクリア</string>
+    <string name="mining_queue_close_banner">閉じる</string>
+    <string name="mining_queue_status_queued">待機中</string>
+    <string name="mining_queue_status_done">✓ 完了</string>
+    <string name="mining_queue_status_failed">⚠ 失敗</string>
+    <string name="mining_queue_status_cancelled">キャンセル済み</string>
+    <string name="mining_queue_enqueued_toast">%1$d話をキューに追加しました</string>
+    <string name="mining_queue_already_queued_toast">選択したエピソードはすでにキューに入っています</string>
+    <string name="mining_queue_photo_scan_enqueued">写真スキャンをキューに追加しました</string>
+    <!-- Word view user-dictionary actions & live reverse-lookup matches -->
+    <string name="user_word_reading_dialog_title">読みを編集</string>
+    <string name="user_word_reparse_action">既存文に反映</string>
+    <string name="user_word_delete_action">ユーザー事典から削除</string>
+    <string name="unlinked_sentences_title">未反映の一致文 (%1$d件)</string>
+    <string name="unlinked_sentences_apply">反映</string>
 </resources>

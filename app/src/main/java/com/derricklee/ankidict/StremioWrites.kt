@@ -323,6 +323,33 @@ fun MiningRepository.loadStremioLedgerByEpisode(): Map<String, StremioLedgerRow>
     }
 
 /**
+ * Cold-start recovery (Q4a, docs/mining-progress-queue-design.md): any ledger rows left
+ * stranded in `queued`/`fetching`/`parsing` by an OS process kill are marked `failed`
+ * (`interrupted`) so they never remain stuck as "in progress…" and can be 1-tap retried.
+ */
+fun MiningRepository.markInterruptedStremioLedgerRows(now: Long = System.currentTimeMillis()): Int {
+    val values = ContentValues().apply {
+        put("status", StremioLedgerStatus.FAILED)
+        put("error", "interrupted")
+        put("updated_at", now)
+    }
+    return writableDatabase.update(
+        "stremio_ledger",
+        values,
+        "status IN (?, ?, ?)",
+        arrayOf(StremioLedgerStatus.QUEUED, StremioLedgerStatus.FETCHING, StremioLedgerStatus.PARSING),
+    )
+}
+
+/** Removes a `queued`-only ledger placeholder when a queued episode is cancelled before starting. */
+fun MiningRepository.deleteQueuedStremioLedger(videoId: String): Int =
+    writableDatabase.delete(
+        "stremio_ledger",
+        "video_id = ? AND status = ?",
+        arrayOf(videoId, StremioLedgerStatus.QUEUED),
+    )
+
+/**
  * Find-or-create the cue document for (videoId, generation, fileHash). Re-extraction with
  * identical settings + identical file returns the SAME doc id: the caller then replaces
  * its occurrences + cues in place (idempotency, design §6) instead of piling generations

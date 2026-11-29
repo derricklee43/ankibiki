@@ -612,9 +612,31 @@
                 </ScrollView>
             </LinearLayout>
 
+            <!-- Sub-tab 3: フォルダー (Word Folders) -->
+            <LinearLayout
+                android:id="@+id/dictFoldersPanel"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <androidx.recyclerview.widget.RecyclerView
+                    android:id="@+id/dictFoldersRecyclerView"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:clipToPadding="false" />
+            </LinearLayout>
+
         </LinearLayout>
 
     </FrameLayout>
+
+    <include
+        android:id="@+id/miningProgressBanner"
+        layout="@layout/view_mining_progress_banner"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content" />
 
     <com.google.android.material.bottomnavigation.BottomNavigationView
         android:id="@+id/bottomNav"

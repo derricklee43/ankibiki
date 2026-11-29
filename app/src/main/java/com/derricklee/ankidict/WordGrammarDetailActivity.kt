@@ -31,6 +31,7 @@ class WordGrammarDetailActivity : AppCompatActivity() {
     private lateinit var miningPipelineRunner: MiningPipelineRunner
     private lateinit var photosAdapter: PhotoThumbnailAdapter
     private lateinit var sentencesAdapter: MatchedSentenceAdapter
+    private lateinit var unlinkedSentencesAdapter: MatchedSentenceAdapter
     private lateinit var sentenceTouchHelper: ItemTouchHelper
     private val ioExecutor = AppIo.io
 
@@ -42,6 +43,7 @@ class WordGrammarDetailActivity : AppCompatActivity() {
     private var isKanjiRevealed = false
     private var isKanaRevealed = false
     private var isMeaningRevealed = false
+    private var userDictBusy = false
     private var currentDetail: ExtractedItemDetail? = null
     private var currentKanjiTrees: List<DecompositionNode> = emptyList()
 
@@ -98,11 +100,9 @@ class WordGrammarDetailActivity : AppCompatActivity() {
             LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
         binding.matchingPhotosStrip.adapter = photosAdapter
 
-        sentencesAdapter = MatchedSentenceAdapter(
-            languageTag = languageTag,
-            onStartDrag = { holder -> sentenceTouchHelper.startDrag(holder) },
-            onOpenSentence = { matched ->
-                val detail = currentDetail ?: return@MatchedSentenceAdapter
+        val openMatchedSentence: (MatchedSentence) -> Unit = { matched ->
+            val detail = currentDetail
+            if (detail != null) {
                 val anchorPhotoId = when {
                     // v15 U4 (superseded 2026-11-26): non-photo sentences are no longer
                     // text-only viewers - the mediaId extra below drives their
@@ -122,7 +122,17 @@ class WordGrammarDetailActivity : AppCompatActivity() {
                         mediaId = matched.mediaId,
                     ),
                 )
-            },
+            }
+        }
+        sentencesAdapter = MatchedSentenceAdapter(
+            languageTag = languageTag,
+            onStartDrag = { holder -> sentenceTouchHelper.startDrag(holder) },
+            onOpenSentence = openMatchedSentence,
+        )
+        unlinkedSentencesAdapter = MatchedSentenceAdapter(
+            languageTag = languageTag,
+            onStartDrag = {},
+            onOpenSentence = openMatchedSentence,
         )
         sentenceTouchHelper = ItemTouchHelper(
             object : ItemTouchHelper.SimpleCallback(ItemTouchHelper.UP or ItemTouchHelper.DOWN, 0) {
@@ -153,6 +163,8 @@ class WordGrammarDetailActivity : AppCompatActivity() {
         binding.sentencesRecyclerView.layoutManager = LinearLayoutManager(this)
         binding.sentencesRecyclerView.adapter = sentencesAdapter
         sentenceTouchHelper.attachToRecyclerView(binding.sentencesRecyclerView)
+        binding.unlinkedSentencesRecyclerView.layoutManager = LinearLayoutManager(this)
+        binding.unlinkedSentencesRecyclerView.adapter = unlinkedSentencesAdapter
 
         binding.backButton.setOnClickListener { finish() }
         binding.targetExpressionText.text = expression
@@ -166,6 +178,10 @@ class WordGrammarDetailActivity : AppCompatActivity() {
             isKanaRevealed = true
             updateRevealViews()
         }
+        binding.kanaEditButton.setOnClickListener { showReadingEditorDialog() }
+        binding.reparseUserWordButton.setOnClickListener { runReparseUserWord() }
+        binding.unlinkedSentencesApplyButton.setOnClickListener { runReparseUserWord() }
+        binding.deleteUserWordButton.setOnClickListener { confirmDeleteUserWord() }
         binding.meaningRevealButton.setOnClickListener {
             isMeaningRevealed = true
             updateRevealViews()
@@ -367,9 +383,30 @@ class WordGrammarDetailActivity : AppCompatActivity() {
                     getString(R.string.btn_create_card)
                 }
 
+                renderActionVisibility(detail)
                 populateMatchedSentences(detail)
+                populateUnlinkedSentences(detail)
             }
         }
+    }
+
+    private fun renderActionVisibility(detail: ExtractedItemDetail) {
+        val isUserWord = detail.isUserDictionaryWord
+        val hasCorpusRow = detail.hasExtractedItemRow
+        val hasOccurrence = occurrenceId >= 0L
+
+        binding.kanaEditButton.visibility = if (isUserWord) View.VISIBLE else View.GONE
+        binding.userDictActionRow.visibility = if (isUserWord) View.VISIBLE else View.GONE
+        binding.folderRow.visibility = if (hasCorpusRow) View.VISIBLE else View.GONE
+        binding.meaningPickButton.visibility =
+            if (detail.itemType != ItemType.GRAMMAR && hasCorpusRow) View.VISIBLE else View.GONE
+
+        binding.markSeenButton.visibility = if (hasOccurrence) View.VISIBLE else View.GONE
+        binding.deleteOccurrenceButton.visibility = if (hasOccurrence) View.VISIBLE else View.GONE
+        binding.hideItemButton.visibility = if (hasCorpusRow) View.VISIBLE else View.GONE
+        binding.archiveItemButton.visibility = if (hasCorpusRow) View.VISIBLE else View.GONE
+        binding.corpusActionRow.visibility =
+            if (hasOccurrence || hasCorpusRow) View.VISIBLE else View.GONE
     }
 
     private fun populateMatchedSentences(detail: ExtractedItemDetail) {
@@ -378,7 +415,20 @@ class WordGrammarDetailActivity : AppCompatActivity() {
         } else {
             detail.sentences.map { s -> MatchedSentence(occurrenceId = -1L, photoId = -1L, sentence = s) }
         }
-        sentencesAdapter.submitList(items)
+        sentencesAdapter.submitList(items, allowReorder = detail.hasExtractedItemRow)
+    }
+
+    private fun populateUnlinkedSentences(detail: ExtractedItemDetail) {
+        val unlinked = detail.unlinkedSentences
+        if (unlinked.isEmpty()) {
+            binding.unlinkedSentencesSection.visibility = View.GONE
+            unlinkedSentencesAdapter.submitList(emptyList(), allowReorder = false)
+        } else {
+            binding.unlinkedSentencesSection.visibility = View.VISIBLE
+            binding.unlinkedSentencesHeader.text =
+                getString(R.string.unlinked_sentences_title, unlinked.size)
+            unlinkedSentencesAdapter.submitList(unlinked, allowReorder = false)
+        }
     }
 
     private class MatchedSentenceAdapter(
@@ -388,8 +438,10 @@ class WordGrammarDetailActivity : AppCompatActivity() {
     ) : RecyclerView.Adapter<MatchedSentenceAdapter.ViewHolder>() {
 
         private val items = mutableListOf<MatchedSentence>()
+        private var allowReorder = true
 
-        fun submitList(newItems: List<MatchedSentence>) {
+        fun submitList(newItems: List<MatchedSentence>, allowReorder: Boolean = true) {
+            this.allowReorder = allowReorder
             items.clear()
             items.addAll(newItems)
             notifyDataSetChanged()
@@ -411,7 +463,7 @@ class WordGrammarDetailActivity : AppCompatActivity() {
         }
 
         override fun onBindViewHolder(holder: ViewHolder, position: Int) {
-            holder.bind(items[position], items.size > 1)
+            holder.bind(items[position], allowReorder && items.size > 1)
         }
 
         override fun getItemCount(): Int = items.size
@@ -498,7 +550,8 @@ class WordGrammarDetailActivity : AppCompatActivity() {
             binding.kanjiDecompositionTree.visibility = View.GONE
         }
 
-        if (isKanaRevealed) {
+        val userKanaDirect = detail?.isUserDictionaryWord == true
+        if (isKanaRevealed || userKanaDirect) {
             binding.kanaRevealButton.visibility = View.GONE
             binding.kanaValueText.visibility = View.VISIBLE
             binding.kanaValueText.text = detail?.kana?.ifBlank { "—" } ?: "—"
@@ -576,6 +629,123 @@ class WordGrammarDetailActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    private fun showReadingEditorDialog() {
+        val d = currentDetail ?: return
+        if (!d.isUserDictionaryWord) return
+        val input = android.widget.EditText(this).apply {
+            setText(d.kana.takeIf { it != "—" }.orEmpty())
+            hint = getString(R.string.user_word_reading_hint)
+            isSingleLine = true
+            setSelection(text.length)
+        }
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        val container = android.widget.FrameLayout(this).apply {
+            setPadding(pad, pad / 2, pad, 0)
+            addView(
+                input,
+                android.widget.FrameLayout.LayoutParams(
+                    android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                    android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+        }
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(R.string.user_word_reading_dialog_title)
+            .setView(container)
+            .setNegativeButton(R.string.btn_cancel, null)
+            .setPositiveButton(R.string.btn_save_text) { _, _ ->
+                val reading = input.text.toString().trim().ifEmpty { null }
+                ioExecutor.execute {
+                    val updated = miningRepository.setUserWordReading(d.languageTag, d.expression, reading)
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        if (updated) {
+                            isKanaRevealed = true
+                            loadDetail()
+                        }
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun runReparseUserWord() {
+        val d = currentDetail ?: return
+        if (!d.isUserDictionaryWord || userDictBusy) return
+        userDictBusy = true
+        binding.reparseUserWordButton.isEnabled = false
+        binding.unlinkedSentencesApplyButton.isEnabled = false
+        Toast.makeText(this, R.string.user_word_reparsing, Toast.LENGTH_SHORT).show()
+        val appCtx = applicationContext
+        AppIo.pipeline.execute {
+            val result = runCatching {
+                MiningPipelineHolder.of(appCtx).saveUserWord(
+                    languageTag = d.languageTag,
+                    expression = d.expression,
+                    readingKana = d.kana.takeIf { it.isNotBlank() && it != "—" },
+                    meaning = d.meaning.takeIf { it != "—" }.orEmpty(),
+                    notes = d.userNotes,
+                    reparseMatches = true,
+                )
+            }
+            runOnUiThread {
+                userDictBusy = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                binding.reparseUserWordButton.isEnabled = true
+                binding.unlinkedSentencesApplyButton.isEnabled = true
+                val summary = result.getOrNull()
+                val msg = when {
+                    summary == null -> getString(R.string.user_word_reparse_failed)
+                    summary.matchedSentences == 0 -> getString(R.string.user_word_reparse_none)
+                    summary.changedSentences == 0 -> getString(
+                        R.string.user_word_reparse_unchanged,
+                        summary.matchedSentences,
+                    )
+                    else -> getString(
+                        R.string.user_word_reparse_done,
+                        summary.changedSentences,
+                        summary.addedOccurrences,
+                        summary.removedOccurrences,
+                    )
+                }
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                loadDetail()
+                if (summary != null && summary.hasCorpusChanges) {
+                    UndoUi.maybeShow(binding.root, miningRepository) { loadDetail() }
+                }
+            }
+        }
+    }
+
+    private fun confirmDeleteUserWord() {
+        val d = currentDetail ?: return
+        if (!d.isUserDictionaryWord || userDictBusy) return
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(R.string.user_word_delete_title)
+            .setMessage(getString(R.string.user_word_delete_message) + "\n\n" + d.expression)
+            .setNegativeButton(R.string.word_editor_cancel, null)
+            .setPositiveButton(R.string.word_editor_delete) { _, _ ->
+                userDictBusy = true
+                ioExecutor.execute {
+                    val removed = miningRepository.deleteUserWord(d.languageTag, d.expression)
+                    runOnUiThread {
+                        userDictBusy = false
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        if (removed) {
+                            Toast.makeText(this, R.string.user_word_saved, Toast.LENGTH_SHORT).show()
+                            if (!d.hasExtractedItemRow) {
+                                finish()
+                            } else {
+                                loadDetail()
+                                UndoUi.maybeShow(binding.root, miningRepository) { loadDetail() }
+                            }
+                        }
+                    }
+                }
+            }
+            .show()
     }
 
     // ---- v11 user rows (definition / notes / folder) ----
@@ -688,9 +858,11 @@ class WordGrammarDetailActivity : AppCompatActivity() {
                     .setTitle(R.string.title_definition_pick)
                     .setSingleChoiceItems(labels, checked) { dialog, which ->
                         dialog.dismiss()
-                        // E4a: picking a dictionary candidate over a USER voice replaces
-                        // hand-typed text — behind an explicit confirm (§3.3).
-                        if (d.definitionSource == DefinitionSource.USER) {
+                        // E4a + Option A: picking a dictionary candidate over a user-owned
+                        // definition (USER or USER_DICT) replaces it behind an explicit confirm.
+                        if (d.definitionSource == DefinitionSource.USER ||
+                            d.definitionSource == DefinitionSource.USER_DICT
+                        ) {
                             runOnUiThread {
                                 if (isFinishing || isDestroyed) return@runOnUiThread
                                 androidx.appcompat.app.AlertDialog.Builder(this)
