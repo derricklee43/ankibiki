@@ -120,6 +120,10 @@ class WordGrammarDetailActivity : AppCompatActivity() {
                         // media anchor (2026-11-26): powers chips/editor/delete for
                         // video-cue sentences and provenance for every media kind
                         mediaId = matched.mediaId,
+                        focusExpression = detail.expression,
+                        focusItemType = detail.itemType,
+                        focusOccurrenceId = matched.occurrenceId,
+                        fromWordDetail = true,
                     ),
                 )
             }
@@ -518,6 +522,10 @@ class WordGrammarDetailActivity : AppCompatActivity() {
                             sentence = firstMatch.sentence,
                             languageTag = detail.languageTag,
                             mediaId = firstMatch.mediaId,
+                            focusExpression = detail.expression,
+                            focusItemType = detail.itemType,
+                            focusOccurrenceId = firstMatch.occurrenceId,
+                            fromWordDetail = true,
                         ),
                     )
                 }

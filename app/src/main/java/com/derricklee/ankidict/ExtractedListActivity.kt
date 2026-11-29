@@ -83,6 +83,9 @@ class ExtractedListActivity : AppCompatActivity() {
                             sentence = row.sentence,
                             languageTag = row.languageTag,
                             mediaId = row.mediaId,
+                            focusExpression = row.expression,
+                            focusItemType = row.itemType,
+                            focusOccurrenceId = row.occurrenceId,
                         ),
                     )
                 } else {

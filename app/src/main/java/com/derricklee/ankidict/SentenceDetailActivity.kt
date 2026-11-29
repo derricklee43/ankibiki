@@ -46,6 +46,11 @@ class SentenceDetailActivity : AppCompatActivity() {
     private var cueId = -1L
     private var sentence = ""
     private var languageTag = LanguageTag.JAPANESE
+    private var focusExpression: String? = null
+    private var focusItemType: ItemType = ItemType.WORD
+    private var focusOccurrenceId: Long = -1L
+    private var fromWordDetail: Boolean = false
+    private var focusActionBusy = false
     private var editorBusy = false
     private var deleteBusy = false
     private var sliceBusy = false
@@ -80,8 +85,15 @@ class SentenceDetailActivity : AppCompatActivity() {
         languageTag = runCatching {
             LanguageTag.valueOf(intent.getStringExtra(EXTRA_LANGUAGE_TAG) ?: LanguageTag.JAPANESE.name)
         }.getOrDefault(LanguageTag.JAPANESE)
+        focusExpression = intent.getStringExtra(EXTRA_FOCUS_EXPRESSION)?.takeIf { it.isNotBlank() }
+        focusItemType = intent.getStringExtra(EXTRA_FOCUS_ITEM_TYPE)
+            ?.let { runCatching { ItemType.valueOf(it) }.getOrNull() }
+            ?: ItemType.WORD
+        focusOccurrenceId = intent.getLongExtra(EXTRA_FOCUS_OCCURRENCE_ID, -1L)
+        fromWordDetail = intent.getBooleanExtra(EXTRA_FROM_WORD_DETAIL, false)
 
         binding.backButton.setOnClickListener { finish() }
+        setupFocusWordChrome()
         binding.sentenceText.text = sentence
         TextLocales.apply(binding.sentenceText, languageTag)
         loadProvenance()
@@ -126,7 +138,174 @@ class SentenceDetailActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         loadParsedWords()
-        UndoUi.maybeShow(binding.root, miningRepository) { loadParsedWords() }
+        loadFocusWordState()
+        UndoUi.maybeShow(binding.root, miningRepository) {
+            loadParsedWords()
+            loadFocusWordState()
+        }
+    }
+
+    private fun setupFocusWordChrome() {
+        val expr = focusExpression ?: return
+        binding.focusWordTitle.visibility = View.VISIBLE
+        binding.focusWordTitle.text = expr
+        TextLocales.apply(binding.focusWordTitle, languageTag)
+        binding.focusWordTitle.setOnClickListener {
+            if (fromWordDetail) {
+                finish()
+            } else {
+                startActivity(
+                    WordGrammarDetailActivity.newIntent(
+                        context = this,
+                        occurrenceId = focusOccurrenceId,
+                        languageTag = languageTag,
+                        itemType = focusItemType,
+                        expression = expr,
+                    ).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                )
+            }
+        }
+
+        binding.focusWordActionBar.visibility = View.VISIBLE
+        binding.focusMarkSeenButton.visibility =
+            if (focusOccurrenceId >= 0L) View.VISIBLE else View.GONE
+
+        binding.focusMarkSeenButton.setOnClickListener {
+            if (focusActionBusy || focusOccurrenceId < 0L) return@setOnClickListener
+            setFocusActionsEnabled(false)
+            ioExecutor.execute {
+                miningRepository.markOccurrenceSeen(focusOccurrenceId)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    Toast.makeText(this, R.string.occurrence_marked_seen_toast, Toast.LENGTH_SHORT).show()
+                    finish()
+                }
+            }
+        }
+        binding.focusHideButton.setOnClickListener {
+            if (focusActionBusy) return@setOnClickListener
+            setFocusActionsEnabled(false)
+            ioExecutor.execute {
+                miningRepository.hideItem(languageTag, focusItemType, expr)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    Toast.makeText(this, R.string.item_hidden_toast, Toast.LENGTH_SHORT).show()
+                    finish()
+                }
+            }
+        }
+        binding.focusArchiveButton.setOnClickListener {
+            if (focusActionBusy) return@setOnClickListener
+            setFocusActionsEnabled(false)
+            ioExecutor.execute {
+                miningRepository.archiveItem(languageTag, focusItemType, expr)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    Toast.makeText(this, R.string.item_archived_toast, Toast.LENGTH_SHORT).show()
+                    finish()
+                }
+            }
+        }
+        binding.focusFolderButton.setOnClickListener {
+            if (!focusActionBusy) showFocusFolderPicker(expr)
+        }
+        binding.focusWordButtonsRow.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            alignFocusTitleWithFirstButton()
+        }
+    }
+
+    private fun alignFocusTitleWithFirstButton() {
+        val row = binding.focusWordButtonsRow
+        if (row.visibility != View.VISIBLE) return
+        val firstBtn = (0 until row.childCount)
+            .map { row.getChildAt(it) }
+            .firstOrNull { it.visibility == View.VISIBLE && it is TextView && it.width > 0 } as? TextView
+            ?: return
+        val textWidth = firstBtn.paint.measureText(firstBtn.text.toString())
+        val textLeft = (firstBtn.left + (firstBtn.width - textWidth) / 2f).toInt()
+        val minStart = (20 * resources.displayMetrics.density).toInt()
+        val targetStart = textLeft.coerceAtLeast(minStart)
+        val title = binding.focusWordTitle
+        if (title.paddingStart != targetStart) {
+            title.setPaddingRelative(targetStart, title.paddingTop, title.paddingEnd, title.paddingBottom)
+        }
+    }
+
+    private fun setFocusActionsEnabled(enabled: Boolean) {
+        focusActionBusy = !enabled
+        binding.focusMarkSeenButton.isEnabled = enabled
+        binding.focusHideButton.isEnabled = enabled
+        binding.focusArchiveButton.isEnabled = enabled
+        binding.focusFolderButton.isEnabled = enabled
+    }
+
+    private fun loadFocusWordState() {
+        val expr = focusExpression ?: return
+        ioExecutor.execute {
+            val hasItem = miningRepository.hasExtractedItem(languageTag, focusItemType, expr)
+            val occState = if (focusOccurrenceId >= 0L) {
+                runCatching {
+                    miningRepository.readableDatabase.rawQuery(
+                        "SELECT state FROM item_occurrences WHERE id = ?",
+                        arrayOf(focusOccurrenceId.toString()),
+                    ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+                }.getOrNull()
+            } else {
+                null
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val showOccAck = focusOccurrenceId >= 0L && occState != null
+                binding.focusMarkSeenButton.visibility = if (showOccAck) View.VISIBLE else View.GONE
+                if (showOccAck) {
+                    val isUnseen = occState == OccurrenceState.UNSEEN.name
+                    binding.focusMarkSeenButton.isEnabled = isUnseen && !focusActionBusy
+                    binding.focusMarkSeenButton.alpha = if (isUnseen) 1.0f else 0.45f
+                }
+                binding.focusHideButton.visibility = if (hasItem) View.VISIBLE else View.GONE
+                binding.focusArchiveButton.visibility = if (hasItem) View.VISIBLE else View.GONE
+                binding.focusFolderButton.visibility = if (hasItem) View.VISIBLE else View.GONE
+                binding.focusWordButtonsRow.visibility =
+                    if (showOccAck || hasItem) View.VISIBLE else View.GONE
+                binding.focusWordActionBar.visibility = View.VISIBLE
+                binding.focusWordButtonsRow.post { alignFocusTitleWithFirstButton() }
+            }
+        }
+    }
+
+    private fun showFocusFolderPicker(expr: String) {
+        ioExecutor.execute {
+            val folders = miningRepository.listWordFolders()
+            val labels = (listOf(getString(R.string.folder_none)) + folders.map { it.name }).toTypedArray()
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                AlertDialog.Builder(this)
+                    .setTitle(R.string.folder_pick_title)
+                    .setItems(labels) { _, which ->
+                        val chosen = if (which == 0) null else folders[which - 1]
+                        setFocusActionsEnabled(false)
+                        ioExecutor.execute {
+                            miningRepository.moveItemToFolder(
+                                languageTag, focusItemType, expr, chosen?.id,
+                            )
+                            runOnUiThread {
+                                setFocusActionsEnabled(true)
+                                if (isFinishing || isDestroyed) return@runOnUiThread
+                                val msg = chosen?.name ?: getString(R.string.folder_none)
+                                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                                if (chosen != null && chosen.skipInbox && focusOccurrenceId >= 0L && !fromWordDetail) {
+                                    finish()
+                                } else {
+                                    loadFocusWordState()
+                                    loadParsedWords()
+                                }
+                            }
+                        }
+                    }
+                    .setNegativeButton(R.string.btn_cancel, null)
+                    .show()
+            }
+        }
     }
 
     /** Amend result (port from the word view pencil, user UI tweak 2026-11-13). */
@@ -216,16 +395,27 @@ class SentenceDetailActivity : AppCompatActivity() {
                             chip.alpha = 0.65f
                         }
                     }
+                    val isFocused = candidate.expression == focusExpression &&
+                        candidate.itemType == focusItemType
+                    if (isFocused) {
+                        val primary = resolvePrimaryColor()
+                        chip.chipStrokeColor = android.content.res.ColorStateList.valueOf(primary)
+                        chip.chipStrokeWidth = 2f * resources.displayMetrics.density
+                    }
                     chip.setOnClickListener {
-                        startActivity(
-                            WordGrammarDetailActivity.newIntent(
-                                context = this,
-                                occurrenceId = candidate.occurrenceId,
-                                languageTag = languageTag,
-                                itemType = candidate.itemType,
-                                expression = candidate.expression,
-                            ),
-                        )
+                        if (isFocused && fromWordDetail) {
+                            finish()
+                        } else {
+                            startActivity(
+                                WordGrammarDetailActivity.newIntent(
+                                    context = this,
+                                    occurrenceId = candidate.occurrenceId,
+                                    languageTag = languageTag,
+                                    itemType = candidate.itemType,
+                                    expression = candidate.expression,
+                                ).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                            )
+                        }
                     }
                     binding.wordChipGroup.addView(chip)
                 }
@@ -892,6 +1082,10 @@ class SentenceDetailActivity : AppCompatActivity() {
         private const val EXTRA_LANGUAGE_TAG = "extra_language_tag"
         private const val EXTRA_MEDIA_ID = "extra_media_id"
         private const val EXTRA_CUE_ID = "extra_cue_id"
+        private const val EXTRA_FOCUS_EXPRESSION = "extra_focus_expression"
+        private const val EXTRA_FOCUS_ITEM_TYPE = "extra_focus_item_type"
+        private const val EXTRA_FOCUS_OCCURRENCE_ID = "extra_focus_occurrence_id"
+        private const val EXTRA_FROM_WORD_DETAIL = "extra_from_word_detail"
 
         fun newIntent(
             context: Context,
@@ -900,12 +1094,22 @@ class SentenceDetailActivity : AppCompatActivity() {
             languageTag: LanguageTag,
             mediaId: Long = -1L,
             cueId: Long = -1L,
+            focusExpression: String? = null,
+            focusItemType: ItemType = ItemType.WORD,
+            focusOccurrenceId: Long = -1L,
+            fromWordDetail: Boolean = false,
         ): Intent = Intent(context, SentenceDetailActivity::class.java).apply {
             putExtra(EXTRA_PHOTO_ID, photoId)
             putExtra(EXTRA_SENTENCE, sentence)
             putExtra(EXTRA_LANGUAGE_TAG, languageTag.name)
             putExtra(EXTRA_MEDIA_ID, mediaId)
             putExtra(EXTRA_CUE_ID, cueId)
+            if (!focusExpression.isNullOrBlank()) {
+                putExtra(EXTRA_FOCUS_EXPRESSION, focusExpression)
+                putExtra(EXTRA_FOCUS_ITEM_TYPE, focusItemType.name)
+                putExtra(EXTRA_FOCUS_OCCURRENCE_ID, focusOccurrenceId)
+                putExtra(EXTRA_FROM_WORD_DETAIL, fromWordDetail)
+            }
         }
     }
 }
