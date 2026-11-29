@@ -1,72 +1,76 @@
 package com.derricklee.ankidict
 
-import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
+import android.text.format.DateFormat
+import android.util.Log
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.PopupWindow
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
-import androidx.appcompat.app.AppCompatActivity
+import androidx.fragment.app.Fragment
 import androidx.recyclerview.widget.GridLayoutManager
-import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.derricklee.ankidict.databinding.ActivityStremioConsoleBinding
 import com.derricklee.ankidict.databinding.ItemStremioTokenRowBinding
 import com.derricklee.ankidict.databinding.PopupSettingsBinding
 
 /**
- * Stremio Mining Console entry screen (design §3): mirrors the cloud library locally.
- * AUTH first run: link flow shows the code; the user approves in any signed-in Stremio
- * client (S0-A). No device polling spam: sync happens only on button press.
+ * Stremio Mining Console Fragment hosted inside a [TabHostFragment] back stack.
+ * Uses [MainActivity]'s global mining progress banner instead of a local duplicate.
  */
-class StremioConsoleActivity : AppCompatActivity() {
+class StremioConsoleFragment : Fragment() {
 
-    private lateinit var binding: ActivityStremioConsoleBinding
+    private var _binding: ActivityStremioConsoleBinding? = null
+    private val binding get() = _binding!!
+
     private lateinit var miningRepository: MiningRepository
     private lateinit var prefs: StremioPrefs
     private lateinit var client: StremioClient
-    private var rows = ArrayList<StremioLibraryItem>()
+    private val rows = ArrayList<StremioLibraryItem>()
     private lateinit var adapter: ConsoleAdapter
     private lateinit var recentClipsAdapter: VideoClipThumbnailAdapter
-    private lateinit var miningBannerController: MiningProgressBannerController
     @Volatile private var syncing = false
     @Volatile private var linkDialogCancelled = false
     private var linkDialog: AlertDialog? = null
 
+    private val navigator: AppNavigator? get() = activity as? AppNavigator
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        binding = ActivityStremioConsoleBinding.inflate(layoutInflater)
-        setContentView(binding.root)
-        val baseLeft = binding.root.paddingLeft
-        val baseTop = binding.root.paddingTop
-        val baseRight = binding.root.paddingRight
-        val baseBottom = binding.root.paddingBottom
-        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(binding.root) { v, insets ->
-            val i = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars())
-            v.setPadding(baseLeft + i.left, baseTop + i.top, baseRight + i.right, baseBottom + i.bottom)
-            insets
-        }
-        miningRepository = MiningRepository(this)
-        prefs = StremioPrefs(this)
+        val ctx = requireContext()
+        miningRepository = MiningRepository(ctx)
+        prefs = StremioPrefs(ctx)
         client = StremioClient(UrlStremioTransport())
+    }
+
+    override fun onCreateView(
+        inflater: LayoutInflater,
+        container: ViewGroup?,
+        savedInstanceState: Bundle?,
+    ): View {
+        _binding = ActivityStremioConsoleBinding.inflate(inflater, container, false)
+        return binding.root
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        val ctx = requireContext()
 
         adapter = ConsoleAdapter()
-        binding.consoleList.layoutManager = GridLayoutManager(this, LIBRARY_GRID_COLUMNS)
+        binding.consoleList.layoutManager = GridLayoutManager(ctx, LIBRARY_GRID_COLUMNS)
         binding.consoleList.adapter = adapter
 
         recentClipsAdapter = VideoClipThumbnailAdapter { clip ->
-            startActivity(
-                SentenceDetailActivity.newIntent(
-                    context = this,
+            navigator?.push(
+                SentenceDetailFragment.newInstance(
                     photoId = -1L,
                     sentence = clip.sentence,
                     languageTag = clip.languageTag,
@@ -74,37 +78,25 @@ class StremioConsoleActivity : AppCompatActivity() {
                 ),
             )
         }
-        binding.recentClipsRecyclerView.layoutManager = GridLayoutManager(this, RECENT_CLIPS_LIMIT)
+        binding.recentClipsRecyclerView.layoutManager = GridLayoutManager(ctx, RECENT_CLIPS_LIMIT)
         binding.recentClipsRecyclerView.adapter = recentClipsAdapter
         binding.seeAllClipsButton.setOnClickListener {
-            startActivity(Intent(this, VideoClipLibraryActivity::class.java))
+            navigator?.push(VideoClipLibraryFragment())
         }
 
-        binding.backButton.setOnClickListener { finish() }
+        binding.backButton.setOnClickListener { navigator?.pop() }
         binding.settingsButton.setOnClickListener { showSettingsMenu() }
-        MiningJobQueue.recoverInterruptedIfNeeded(this)
-        miningBannerController = MiningProgressBannerController(
-            activity = this,
-            binding = binding.miningProgressBanner,
-        )
+
         AppIo.io.execute {
             val cached = miningRepository.loadStremioLibrary()
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                rows.clear(); rows.addAll(cached); adapter.notifyDataSetChanged()
+            activity?.runOnUiThread {
+                if (!isAdded || _binding == null) return@runOnUiThread
+                rows.clear()
+                rows.addAll(cached)
+                adapter.notifyDataSetChanged()
             }
         }
         startSync()
-    }
-
-    override fun onStart() {
-        super.onStart()
-        miningBannerController.start()
-    }
-
-    override fun onStop() {
-        miningBannerController.stop()
-        super.onStop()
     }
 
     override fun onResume() {
@@ -112,26 +104,36 @@ class StremioConsoleActivity : AppCompatActivity() {
         loadRecentClips()
     }
 
+    override fun onDestroyView() {
+        linkDialogCancelled = true
+        linkDialog?.dismiss()
+        linkDialog = null
+        _binding = null
+        super.onDestroyView()
+    }
+
     override fun onDestroy() {
-        miningRepository.close()
+        if (::miningRepository.isInitialized) miningRepository.close()
         super.onDestroy()
     }
 
     private fun loadRecentClips() {
-        val appCtx = applicationContext
+        val appCtx = context?.applicationContext ?: return
         AppIo.io.execute {
             val clips = miningRepository.getSavedVideoClipsFiltered()
                 .filter { it.hasValidFiles(appCtx) }
                 .take(RECENT_CLIPS_LIMIT)
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
+            activity?.runOnUiThread {
+                val b = _binding ?: return@runOnUiThread
+                if (!isAdded) return@runOnUiThread
                 recentClipsAdapter.submitList(clips)
-                binding.emptyRecentClipsText.visibility = if (clips.isEmpty()) View.VISIBLE else View.GONE
+                b.emptyRecentClipsText.visibility = if (clips.isEmpty()) View.VISIBLE else View.GONE
             }
         }
     }
 
     private fun statusSummary(): String {
+        val ctx = context ?: return ""
         val auth = prefs.authKey != null
         return buildString {
             append(if (auth) "Stremio: linked" else "Stremio: not linked")
@@ -139,18 +141,19 @@ class StremioConsoleActivity : AppCompatActivity() {
                 syncing -> append("\nsyncing…")
                 prefs.lastSyncAt > 0 -> {
                     append("\nlast sync ")
-                    append(android.text.format.DateFormat.getTimeFormat(this@StremioConsoleActivity)
-                        .format(prefs.lastSyncAt))
+                    append(DateFormat.getTimeFormat(ctx).format(prefs.lastSyncAt))
                 }
             }
         }
     }
 
     private fun showSettingsMenu() {
+        val ctx = context ?: return
+        val b = _binding ?: return
         val popupBinding = PopupSettingsBinding.inflate(layoutInflater)
         var popup: PopupWindow? = null
 
-        val statusView = TextView(this).apply {
+        val statusView = TextView(ctx).apply {
             text = statusSummary()
             textSize = 13f
             setTextColor(0xFF444444.toInt())
@@ -178,7 +181,7 @@ class StremioConsoleActivity : AppCompatActivity() {
             ViewGroup.LayoutParams.WRAP_CONTENT,
             true,
         ).apply { isOutsideTouchable = true }
-        popup.showAsDropDown(binding.settingsButton)
+        popup.showAsDropDown(b.settingsButton)
     }
 
     private fun startSync() {
@@ -189,30 +192,30 @@ class StremioConsoleActivity : AppCompatActivity() {
             fetchAndStore(existing)
             return
         }
-        // link flow first: network off-main, dialog ON main (AlertDialog cannot be
-        // created on a worker thread -- the v1 crash "Can't create handler inside
-        // thread" was exactly this; user-reported 2026-11-23)
         AppIo.io.execute {
             val created = runCatching { client.linkCreate() }
                 .getOrElse { e ->
                     doneOnUiThread("link create failed: ${e.message?.take(140)}")
                     return@execute
                 }
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
+            activity?.runOnUiThread {
+                if (!isAdded || _binding == null) return@runOnUiThread
                 showLinkDialog(created.first, created.second)
             }
         }
     }
 
     private fun showLinkDialog(code: String, link: String) {
+        val ctx = context ?: return
         linkDialogCancelled = false
-        val dialog = AlertDialog.Builder(this)
+        val dialog = AlertDialog.Builder(ctx)
             .setTitle("Link Stremio account ($code)")
-            .setMessage("Open this in a browser signed into your Stremio account " +
-                "(it redirects to stremio.com/login?code=$code):\n\n$link\n\n" +
-                "Or scan the QR at the qrcode URL shown in logcat. This screen " +
-                "keeps polling; you can also approve later and hit 同期 again.")
+            .setMessage(
+                "Open this in a browser signed into your Stremio account " +
+                    "(it redirects to stremio.com/login?code=$code):\n\n$link\n\n" +
+                    "Or scan the QR at the qrcode URL shown in logcat. This screen " +
+                    "keeps polling; you can also approve later and hit 同期 again.",
+            )
             .setOnCancelListener { linkDialogCancelled = true }
             .create()
         linkDialog = dialog
@@ -225,8 +228,8 @@ class StremioConsoleActivity : AppCompatActivity() {
                 if (confirmed != null || linkDialogCancelled) break
             }
             val key = confirmed
-            runOnUiThread {
-                if (linkDialog === dialog && dialog.isShowing()) dialog.dismiss()
+            activity?.runOnUiThread {
+                if (linkDialog === dialog && dialog.isShowing) dialog.dismiss()
             }
             linkDialog = null
             if (key != null) {
@@ -241,36 +244,30 @@ class StremioConsoleActivity : AppCompatActivity() {
     private fun fetchAndStore(authKey: String) {
         AppIo.io.execute {
             try {
-                val log: (String) -> Unit = { m -> android.util.Log.i("StremioSync", m) }
+                val log: (String) -> Unit = { m -> Log.i("StremioSync", m) }
                 val library = client.fetchLibrary(authKey, log)
                 val addons = client.fetchAddonCollection(authKey, log)
                 val now = System.currentTimeMillis()
-                // A transient empty/200-with-no-rows response must never
-                // destructively downgrade a working cache (real bug class found
-                // 2026-11-23: replace = DELETE-all+insert; empty result on
-                // hiccup wiped addons -> "no meta addon cached" after a sync
-                // that had previously worked). Keep the last good snapshot.
                 if (library.isNotEmpty()) {
                     miningRepository.replaceStremioLibrary(library, now)
                 } else {
-                    android.util.Log.w("StremioSync",
-                        "library returned 0 rows; keeping previous cache")
+                    Log.w("StremioSync", "library returned 0 rows; keeping previous cache")
                 }
                 if (addons.isNotEmpty()) {
                     miningRepository.replaceStremioAddons(addons, now)
                 } else {
-                    android.util.Log.w("StremioSync",
-                        "addons returned 0 rows; keeping previous cache")
+                    Log.w("StremioSync", "addons returned 0 rows; keeping previous cache")
                 }
                 for (item in library) {
                     miningRepository.saveStremioWatchSnapshot(item.baseId, item.state, now)
                 }
                 prefs.lastSyncAt = now
                 val fresh = miningRepository.loadStremioLibrary()
-                runOnUiThread {
+                activity?.runOnUiThread {
                     syncing = false
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    rows.clear(); rows.addAll(fresh)
+                    if (!isAdded || _binding == null) return@runOnUiThread
+                    rows.clear()
+                    rows.addAll(fresh)
                     adapter.notifyDataSetChanged()
                 }
             } catch (e: Exception) {
@@ -280,19 +277,21 @@ class StremioConsoleActivity : AppCompatActivity() {
     }
 
     private fun doneOnUiThread(message: String) {
-        runOnUiThread {
+        activity?.runOnUiThread {
             syncing = false
-            if (isFinishing || isDestroyed) return@runOnUiThread
-            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            val ctx = context ?: return@runOnUiThread
+            if (!isAdded || _binding == null) return@runOnUiThread
+            Toast.makeText(ctx, message, Toast.LENGTH_LONG).show()
         }
     }
 
     private fun promptRdToken() {
-        val input = EditText(this).apply {
+        val ctx = context ?: return
+        val input = EditText(ctx).apply {
             hint = "Real-Debrid API token (account page → Info → API key)"
             setText(prefs.rdToken.orEmpty())
         }
-        AlertDialog.Builder(this)
+        AlertDialog.Builder(ctx)
             .setTitle("Real-Debrid token")
             .setView(input)
             .setPositiveButton("Save") { _, _ ->
@@ -304,16 +303,14 @@ class StremioConsoleActivity : AppCompatActivity() {
             .show()
     }
 
-    /** Jimaku builtin-source key (spikes/007). Same prefs custody as rdToken:
-     *  prefs live outside the sqlite file, hence outside every bundle contract;
-     *  only masked presence is ever displayed or logged. */
     private fun promptJimakuKey() {
-        val input = EditText(this).apply {
+        val ctx = context ?: return
+        val input = EditText(ctx).apply {
             hint = "Jimaku API key (jimaku.cc → account page → API key)"
             setText(prefs.jimakuKey.orEmpty())
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
-        AlertDialog.Builder(this)
+        AlertDialog.Builder(ctx)
             .setTitle("Jimaku key")
             .setView(input)
             .setPositiveButton("Save") { _, _ ->
@@ -321,8 +318,6 @@ class StremioConsoleActivity : AppCompatActivity() {
             }
             .setNegativeButton("Clear") { _, _ ->
                 prefs.jimakuKey = null
-                // clearing the secret must also drop cached entry ids? No: cache
-                // holds NO secrets (entry ids are public), it survives key changes.
             }
             .show()
     }
@@ -359,7 +354,7 @@ class StremioConsoleActivity : AppCompatActivity() {
                 holder.poster.setImageBitmap(cached)
             } else {
                 holder.poster.setImageDrawable(null)
-                val appCtx = applicationContext
+                val appCtx = holder.itemView.context.applicationContext
                 val baseId = item.baseId
                 val posterUrl = item.poster
                 AppIo.thumbnails.execute {
@@ -373,16 +368,17 @@ class StremioConsoleActivity : AppCompatActivity() {
             }
 
             holder.itemView.setOnClickListener {
-                startActivity(Intent(this@StremioConsoleActivity, StremioEpisodesActivity::class.java).apply {
-                    putExtra("base_id", item.baseId)
-                    putExtra("type", item.type)
-                    putExtra("name", item.name)
-                })
+                navigator?.push(
+                    StremioEpisodesFragment.newInstance(
+                        baseId = item.baseId,
+                        mediaType = item.type,
+                        showName = item.name,
+                    ),
+                )
             }
         }
 
         private fun fmtOffset(raw: Long): String {
-            // S0-A pins the unit; heuristic: treat > 100_000 as ms (web) else seconds.
             val seconds = if (raw > 100_000) raw / 1000 else raw
             return "%d:%02d".format(seconds / 60, seconds % 60)
         }

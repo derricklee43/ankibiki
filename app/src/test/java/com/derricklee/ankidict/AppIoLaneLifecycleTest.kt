@@ -39,15 +39,17 @@ class AppIoLaneLifecycleTest {
     @Test
     fun pipelineLaneIsTheSharedCorpusSerialLane() {
         // Structural pin: if AppIo ever gains per-caller pools the aliasing bug class
-        // returns; MainActivity's sync/scan lanes MUST stay aliases of the singletons.
-        val main = File("src/main/java/com/derricklee/ankidict/MainActivity.kt").let {
-            if (it.isFile) it else File("app/src/main/java/com/derricklee/ankidict/MainActivity.kt")
+        // returns; sync/scan lanes MUST stay aliases of the process-lifetime singleton.
+        fun findSource(name: String): File = File("src/main/java/com/derricklee/ankidict/$name").let {
+            if (it.isFile) it else File("app/src/main/java/com/derricklee/ankidict/$name")
         }
-        assertTrue("MainActivity.kt not found from test cwd", main.isFile)
-        val text = main.readText()
+        val lookup = findSource("LookupFragment.kt")
+        val mining = findSource("MiningDashboardFragment.kt")
+        assertTrue("LookupFragment.kt not found from test cwd", lookup.isFile)
+        assertTrue("MiningDashboardFragment.kt not found from test cwd", mining.isFile)
         assertTrue("syncExecutor must alias AppIo.pipeline (design §scan serial lane)",
-            Regex("""val\s+syncExecutor\s*=\s*AppIo\.pipeline""").containsMatchIn(text))
+            Regex("""val\s+syncExecutor\s*=\s*AppIo\.pipeline""").containsMatchIn(lookup.readText()))
         assertTrue("scanExecutor must alias AppIo.pipeline",
-            Regex("""val\s+scanExecutor\s*=\s*AppIo\.pipeline""").containsMatchIn(text))
+            Regex("""val\s+scanExecutor\s*=\s*AppIo\.pipeline""").containsMatchIn(mining.readText()))
     }
 }

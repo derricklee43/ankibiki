@@ -1,43 +1,42 @@
 package com.derricklee.ankidict
 
-import android.content.Context
-import android.content.Intent
+import android.app.Activity
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaPlayer
 import android.os.Bundle
 import android.text.InputType
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.LayoutInflater
 import android.view.View
+import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
-import androidx.appcompat.app.AppCompatActivity
-import com.google.android.material.button.MaterialButton
-import com.google.android.material.chip.Chip
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.Fragment
 import com.derricklee.ankidict.databinding.ActivitySentenceDetailBinding
 import com.derricklee.ankidict.databinding.ItemSentenceChipBinding
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.chip.Chip
+import com.google.android.material.color.MaterialColors
 import java.io.File
 
 /**
- * The "single sentence view": sentence-centered screen where the photo is an
- * optional field of the sentence (not the owner). Shows the sentence's parsed
- * word/grammar candidates as de-emphasized outline chips ABOVE the sentence
- * text; each chip opens that word's single word view; the photo (when present)
- * opens the photo detail screen.
- *
- * 編集 (user feature 2026-11-13) swaps the chips for an occurrence-table editor:
- * each row is one word occurrence *of this sentence* — rename re-keys it (review
- * state rides along), 削除 soft-deletes it (re-adding restores), free-form rows
- * add new words with canonical definitions. Definitions and other sentences are
- * never touched; manual rows are protected from later reprocessing.
+ * Single sentence view Fragment hosted inside a [TabHostFragment] back stack.
  */
-class SentenceDetailActivity : AppCompatActivity() {
+class SentenceDetailFragment : Fragment() {
 
-    private lateinit var binding: ActivitySentenceDetailBinding
+    private var _binding: ActivitySentenceDetailBinding? = null
+    private val binding get() = _binding!!
+
     private lateinit var miningRepository: MiningRepository
     private val ioExecutor = AppIo.io
 
@@ -63,8 +62,10 @@ class SentenceDetailActivity : AppCompatActivity() {
     private var currentSliceAudioTrack: Int? = null
     private var mediaPlayer: MediaPlayer? = null
     private val editorRows = mutableListOf<EditorRow>()
+    private var runner: MiningPipelineRunner? = null
 
-    /** One table row; original null = user-added. [input] holds the live expression text. */
+    private val navigator: AppNavigator? get() = activity as? AppNavigator
+
     private class EditorRow(
         val originalType: ItemType?,
         val originalExpression: String?,
@@ -72,34 +73,55 @@ class SentenceDetailActivity : AppCompatActivity() {
         val view: View,
     )
 
+    private val textEditorLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode != Activity.RESULT_OK) return@registerForActivityResult
+        val newSentence = result.data?.getStringExtra(TextEditorActivity.RESULT_TEXT)
+            ?: return@registerForActivityResult
+        val reprocessWords = result.data
+            ?.getBooleanExtra(TextEditorActivity.RESULT_REPROCESS_WORDS, true) ?: true
+        amendSentence(newSentence, reprocessWords)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        binding = ActivitySentenceDetailBinding.inflate(layoutInflater)
-        setContentView(binding.root)
-        miningRepository = MiningRepository(this)
-
-        photoId = intent.getLongExtra(EXTRA_PHOTO_ID, -1L)
-        mediaId = intent.getLongExtra(EXTRA_MEDIA_ID, -1L)
-        cueId = intent.getLongExtra(EXTRA_CUE_ID, -1L)
-        sentence = intent.getStringExtra(EXTRA_SENTENCE).orEmpty()
+        val args = arguments
+        photoId = args?.getLong(ARG_PHOTO_ID, -1L) ?: -1L
+        mediaId = args?.getLong(ARG_MEDIA_ID, -1L) ?: -1L
+        cueId = args?.getLong(ARG_CUE_ID, -1L) ?: -1L
+        sentence = savedInstanceState?.getString(STATE_SENTENCE) ?: args?.getString(ARG_SENTENCE).orEmpty()
         languageTag = runCatching {
-            LanguageTag.valueOf(intent.getStringExtra(EXTRA_LANGUAGE_TAG) ?: LanguageTag.JAPANESE.name)
+            LanguageTag.valueOf(args?.getString(ARG_LANGUAGE_TAG) ?: LanguageTag.JAPANESE.name)
         }.getOrDefault(LanguageTag.JAPANESE)
-        focusExpression = intent.getStringExtra(EXTRA_FOCUS_EXPRESSION)?.takeIf { it.isNotBlank() }
-        focusItemType = intent.getStringExtra(EXTRA_FOCUS_ITEM_TYPE)
+        focusExpression = args?.getString(ARG_FOCUS_EXPRESSION)?.takeIf { it.isNotBlank() }
+        focusItemType = args?.getString(ARG_FOCUS_ITEM_TYPE)
             ?.let { runCatching { ItemType.valueOf(it) }.getOrNull() }
             ?: ItemType.WORD
-        focusOccurrenceId = intent.getLongExtra(EXTRA_FOCUS_OCCURRENCE_ID, -1L)
-        fromWordDetail = intent.getBooleanExtra(EXTRA_FROM_WORD_DETAIL, false)
+        focusOccurrenceId = args?.getLong(ARG_FOCUS_OCCURRENCE_ID, -1L) ?: -1L
+        fromWordDetail = args?.getBoolean(ARG_FROM_WORD_DETAIL, false) ?: false
 
-        binding.backButton.setOnClickListener { finish() }
+        miningRepository = MiningRepository(requireContext())
+    }
+
+    override fun onCreateView(
+        inflater: LayoutInflater,
+        container: ViewGroup?,
+        savedInstanceState: Bundle?,
+    ): View {
+        _binding = ActivitySentenceDetailBinding.inflate(inflater, container, false)
+        return binding.root
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+
+        binding.backButton.setOnClickListener { navigator?.pop() }
         setupFocusWordChrome()
         binding.sentenceText.text = sentence
         TextLocales.apply(binding.sentenceText, languageTag)
         loadProvenance()
 
-        // Delete (user request 2026-11-26): any media-anchored sentence - video cues
-        // and photo rows both carry media_refs ids; the flip is soft + undoable.
         if (mediaId >= 0L) {
             binding.deleteSentenceButton.visibility = View.VISIBLE
             binding.deleteSentenceButton.setOnClickListener { confirmDeleteSentence() }
@@ -110,15 +132,13 @@ class SentenceDetailActivity : AppCompatActivity() {
             binding.amendSentenceButton.setOnClickListener {
                 textEditorLauncher.launch(
                     TextEditorActivity.newSentenceIntent(
-                        context = this,
+                        context = requireContext(),
                         sentence = sentence,
                         confirmTitle = getString(R.string.amend_sentence_dialog_title),
                     ),
                 )
             }
         }
-        // word editor wiring (2026-11-26): media-anchored video rows get the same
-        // edit/add/remove chip editor the photo path has
         if (photoId >= 0L || mediaId >= 0L) {
             binding.wordEditorAddButton.setOnClickListener { addEditorRow(null, null, "") }
             binding.wordEditorCancelButton.setOnClickListener { closeEditor() }
@@ -135,20 +155,54 @@ class SentenceDetailActivity : AppCompatActivity() {
         loadVideoMediaState()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_SENTENCE, sentence)
+    }
+
     override fun onResume() {
         super.onResume()
         loadParsedWords()
         loadFocusWordState()
-        UndoUi.maybeShow(binding.root, miningRepository) {
-            loadParsedWords()
-            loadFocusWordState()
+        _binding?.let { b ->
+            UndoUi.maybeShow(b.root, miningRepository) {
+                loadParsedWords()
+                loadFocusWordState()
+            }
         }
+    }
+
+    override fun onPause() {
+        stopVideoAudio()
+        super.onPause()
+    }
+
+    override fun onStop() {
+        stopVideoAudio()
+        super.onStop()
+    }
+
+    override fun onDestroyView() {
+        stopVideoAudio()
+        currentVideoBitmap?.recycle()
+        currentVideoBitmap = null
+        editorRows.clear()
+        _binding = null
+        super.onDestroyView()
+    }
+
+    override fun onDestroy() {
+        stopVideoAudio()
+        currentVideoBitmap?.recycle()
+        currentVideoBitmap = null
+        if (::miningRepository.isInitialized) miningRepository.close()
+        super.onDestroy()
     }
 
     private fun setupFocusWordChrome() {
         val expr = focusExpression ?: return
         val density = resources.displayMetrics.density
-        val surfaceHigh = com.google.android.material.color.MaterialColors.getColor(
+        val surfaceHigh = MaterialColors.getColor(
             binding.focusWordActionBar,
             com.google.android.material.R.attr.colorSurfaceContainerHigh,
             0xFFF0E6E9.toInt(),
@@ -168,16 +222,15 @@ class SentenceDetailActivity : AppCompatActivity() {
         TextLocales.apply(binding.focusWordTitle, languageTag)
         binding.focusWordTitle.setOnClickListener {
             if (fromWordDetail) {
-                finish()
+                navigator?.pop()
             } else {
-                startActivity(
-                    WordGrammarDetailActivity.newIntent(
-                        context = this,
+                navigator?.push(
+                    WordGrammarDetailFragment.newInstance(
                         occurrenceId = focusOccurrenceId,
                         languageTag = languageTag,
                         itemType = focusItemType,
                         expression = expr,
-                    ).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                    ),
                 )
             }
         }
@@ -192,10 +245,11 @@ class SentenceDetailActivity : AppCompatActivity() {
             setFocusActionsEnabled(false)
             ioExecutor.execute {
                 miningRepository.markOccurrenceSeen(focusOccurrenceId)
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    Toast.makeText(this, R.string.occurrence_marked_seen_toast, Toast.LENGTH_SHORT).show()
-                    finish()
+                activity?.runOnUiThread {
+                    val ctx = context ?: return@runOnUiThread
+                    if (!isAdded || _binding == null) return@runOnUiThread
+                    Toast.makeText(ctx, R.string.occurrence_marked_seen_toast, Toast.LENGTH_SHORT).show()
+                    navigator?.pop()
                 }
             }
         }
@@ -204,10 +258,11 @@ class SentenceDetailActivity : AppCompatActivity() {
             setFocusActionsEnabled(false)
             ioExecutor.execute {
                 miningRepository.hideItem(languageTag, focusItemType, expr)
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    Toast.makeText(this, R.string.item_hidden_toast, Toast.LENGTH_SHORT).show()
-                    finish()
+                activity?.runOnUiThread {
+                    val ctx = context ?: return@runOnUiThread
+                    if (!isAdded || _binding == null) return@runOnUiThread
+                    Toast.makeText(ctx, R.string.item_hidden_toast, Toast.LENGTH_SHORT).show()
+                    navigator?.pop()
                 }
             }
         }
@@ -216,10 +271,11 @@ class SentenceDetailActivity : AppCompatActivity() {
             setFocusActionsEnabled(false)
             ioExecutor.execute {
                 miningRepository.archiveItem(languageTag, focusItemType, expr)
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    Toast.makeText(this, R.string.item_archived_toast, Toast.LENGTH_SHORT).show()
-                    finish()
+                activity?.runOnUiThread {
+                    val ctx = context ?: return@runOnUiThread
+                    if (!isAdded || _binding == null) return@runOnUiThread
+                    Toast.makeText(ctx, R.string.item_archived_toast, Toast.LENGTH_SHORT).show()
+                    navigator?.pop()
                 }
             }
         }
@@ -232,14 +288,14 @@ class SentenceDetailActivity : AppCompatActivity() {
     }
 
     private fun alignFocusTitleWithFirstButton() {
+        val b = _binding ?: return
         val density = resources.displayMetrics.density
-        // Align visible arrow glyph left edge (x=4/24 inside drawable box) with the <hr> left edge.
-        val backBtn = binding.backButton
-        val dividerLeft = binding.focusWordDivider.left.takeIf { it > 0 } ?: (16 * density).toInt()
+        val backBtn = b.backButton
+        val dividerLeft = b.focusWordDivider.left.takeIf { it > 0 } ?: (16 * density).toInt()
         val drawableBox = (backBtn.width - backBtn.paddingStart - backBtn.paddingEnd)
             .takeIf { it > 0 } ?: (32 * density).toInt()
         val arrowInset = backBtn.paddingStart + (drawableBox * 4f / 24f).toInt()
-        val backLp = backBtn.layoutParams as? android.view.ViewGroup.MarginLayoutParams
+        val backLp = backBtn.layoutParams as? ViewGroup.MarginLayoutParams
         val targetBackMargin = (dividerLeft - arrowInset).coerceAtLeast(0)
         if (backLp != null && backLp.marginStart != targetBackMargin) {
             backLp.marginStart = targetBackMargin
@@ -248,8 +304,8 @@ class SentenceDetailActivity : AppCompatActivity() {
         val arrowVisualRight = dividerLeft + (drawableBox * 16f / 24f).toInt()
         val minTitleStart = arrowVisualRight + (10 * density).toInt()
 
-        val row = binding.focusWordButtonsRow
-        val title = binding.focusWordTitle
+        val row = b.focusWordButtonsRow
+        val title = b.focusWordTitle
         if (row.visibility != View.VISIBLE) {
             if (title.paddingStart != minTitleStart) {
                 title.setPaddingRelative(minTitleStart, title.paddingTop, title.paddingEnd, title.paddingBottom)
@@ -270,10 +326,11 @@ class SentenceDetailActivity : AppCompatActivity() {
 
     private fun setFocusActionsEnabled(enabled: Boolean) {
         focusActionBusy = !enabled
-        binding.focusMarkSeenButton.isEnabled = enabled
-        binding.focusHideButton.isEnabled = enabled
-        binding.focusArchiveButton.isEnabled = enabled
-        binding.focusFolderButton.isEnabled = enabled
+        val b = _binding ?: return
+        b.focusMarkSeenButton.isEnabled = enabled
+        b.focusHideButton.isEnabled = enabled
+        b.focusArchiveButton.isEnabled = enabled
+        b.focusFolderButton.isEnabled = enabled
     }
 
     private fun loadFocusWordState() {
@@ -290,23 +347,24 @@ class SentenceDetailActivity : AppCompatActivity() {
             } else {
                 null
             }
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
+            activity?.runOnUiThread {
+                val b = _binding ?: return@runOnUiThread
+                if (!isAdded) return@runOnUiThread
                 val showOccAck = focusOccurrenceId >= 0L && occState != null
-                binding.focusMarkSeenButton.visibility = if (showOccAck) View.VISIBLE else View.GONE
+                b.focusMarkSeenButton.visibility = if (showOccAck) View.VISIBLE else View.GONE
                 if (showOccAck) {
                     val isUnseen = occState == OccurrenceState.UNSEEN.name
-                    binding.focusMarkSeenButton.isEnabled = isUnseen && !focusActionBusy
-                    binding.focusMarkSeenButton.alpha = if (isUnseen) 1.0f else 0.45f
+                    b.focusMarkSeenButton.isEnabled = isUnseen && !focusActionBusy
+                    b.focusMarkSeenButton.alpha = if (isUnseen) 1.0f else 0.45f
                 }
-                binding.focusHideButton.visibility = if (hasItem) View.VISIBLE else View.GONE
-                binding.focusArchiveButton.visibility = if (hasItem) View.VISIBLE else View.GONE
-                binding.focusFolderButton.visibility = if (hasItem) View.VISIBLE else View.GONE
+                b.focusHideButton.visibility = if (hasItem) View.VISIBLE else View.GONE
+                b.focusArchiveButton.visibility = if (hasItem) View.VISIBLE else View.GONE
+                b.focusFolderButton.visibility = if (hasItem) View.VISIBLE else View.GONE
                 val showButtonsRow = showOccAck || hasItem
-                binding.focusWordDivider.visibility = if (showButtonsRow) View.VISIBLE else View.GONE
-                binding.focusWordButtonsRow.visibility = if (showButtonsRow) View.VISIBLE else View.GONE
-                binding.focusWordActionBar.visibility = View.VISIBLE
-                binding.focusWordButtonsRow.post { alignFocusTitleWithFirstButton() }
+                b.focusWordDivider.visibility = if (showButtonsRow) View.VISIBLE else View.GONE
+                b.focusWordButtonsRow.visibility = if (showButtonsRow) View.VISIBLE else View.GONE
+                b.focusWordActionBar.visibility = View.VISIBLE
+                b.focusWordButtonsRow.post { alignFocusTitleWithFirstButton() }
             }
         }
     }
@@ -315,9 +373,10 @@ class SentenceDetailActivity : AppCompatActivity() {
         ioExecutor.execute {
             val folders = miningRepository.listWordFolders()
             val labels = (listOf(getString(R.string.folder_none)) + folders.map { it.name }).toTypedArray()
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                AlertDialog.Builder(this)
+            activity?.runOnUiThread {
+                val ctx = context ?: return@runOnUiThread
+                if (!isAdded || _binding == null) return@runOnUiThread
+                AlertDialog.Builder(ctx)
                     .setTitle(R.string.folder_pick_title)
                     .setItems(labels) { _, which ->
                         val chosen = if (which == 0) null else folders[which - 1]
@@ -326,13 +385,14 @@ class SentenceDetailActivity : AppCompatActivity() {
                             miningRepository.moveItemToFolder(
                                 languageTag, focusItemType, expr, chosen?.id,
                             )
-                            runOnUiThread {
+                            activity?.runOnUiThread {
                                 setFocusActionsEnabled(true)
-                                if (isFinishing || isDestroyed) return@runOnUiThread
+                                val c = context ?: return@runOnUiThread
+                                if (!isAdded || _binding == null) return@runOnUiThread
                                 val msg = chosen?.name ?: getString(R.string.folder_none)
-                                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                                Toast.makeText(c, msg, Toast.LENGTH_SHORT).show()
                                 if (chosen != null && chosen.skipInbox && focusOccurrenceId >= 0L && !fromWordDetail) {
-                                    finish()
+                                    navigator?.pop()
                                 } else {
                                     loadFocusWordState()
                                     loadParsedWords()
@@ -346,18 +406,6 @@ class SentenceDetailActivity : AppCompatActivity() {
         }
     }
 
-    /** Amend result (port from the word view pencil, user UI tweak 2026-11-13). */
-    private val textEditorLauncher = registerForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        if (result.resultCode != RESULT_OK) return@registerForActivityResult
-        val newSentence = result.data?.getStringExtra(TextEditorActivity.RESULT_TEXT)
-            ?: return@registerForActivityResult
-        val reprocessWords = result.data
-            ?.getBooleanExtra(TextEditorActivity.RESULT_REPROCESS_WORDS, true) ?: true
-        amendSentence(newSentence, reprocessWords)
-    }
-
     private fun amendSentence(newSentence: String, reprocessWords: Boolean) {
         val oldSentence = sentence
         val trimmed = newSentence.trim()
@@ -369,40 +417,43 @@ class SentenceDetailActivity : AppCompatActivity() {
                 newSentence = trimmed,
                 reprocessWords = reprocessWords,
             )
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
+            activity?.runOnUiThread {
+                val b = _binding ?: return@runOnUiThread
+                val ctx = context ?: return@runOnUiThread
+                if (!isAdded) return@runOnUiThread
                 sentence = trimmed
-                binding.sentenceText.text = trimmed
+                b.sentenceText.text = trimmed
                 val message = if (summary.wordsReprocessed) {
-                    getString(R.string.reprocess_sentence_toast,
-                        summary.keptCandidates, summary.addedCandidates, summary.removedCandidates) +
-                        if (summary.mergedDuplicates > 0)
-                            getString(R.string.reprocess_sentence_merged_note, summary.mergedDuplicates)
-                        else ""
+                    getString(
+                        R.string.reprocess_sentence_toast,
+                        summary.keptCandidates, summary.addedCandidates, summary.removedCandidates,
+                    ) + if (summary.mergedDuplicates > 0) {
+                        getString(R.string.reprocess_sentence_merged_note, summary.mergedDuplicates)
+                    } else {
+                        ""
+                    }
                 } else {
                     getString(R.string.text_saved_toast)
                 }
-                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                Toast.makeText(ctx, message, Toast.LENGTH_LONG).show()
                 loadParsedWords()
-                // undo delivery: the sentence amendment recorded a whole-photo memento.
-                UndoUi.maybeShow(binding.root, miningRepository) { loadParsedWords() }
+                UndoUi.maybeShow(b.root, miningRepository) { loadParsedWords() }
             }
         }
     }
 
     private fun loadParsedWords() {
-        // media anchor covers video-cue sentences (user request 2026-11-26: the chip
-        // component + editor exist for mined sentences too, not only photo ones)
-        if (photoId < 0L && mediaId < 0L) return // no anchor at all -> text-only viewer
+        if (photoId < 0L && mediaId < 0L) return
         ioExecutor.execute {
             val candidates = if (photoId >= 0L) {
                 miningRepository.getSentenceCandidates(photoId, sentence)
             } else {
                 miningRepository.getSentenceCandidatesForMedia(mediaId, sentence)
             }
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                binding.wordChipGroup.removeAllViews()
+            activity?.runOnUiThread {
+                val b = _binding ?: return@runOnUiThread
+                if (!isAdded) return@runOnUiThread
+                b.wordChipGroup.removeAllViews()
                 val surfaceColor = resolveThemeColor(com.google.android.material.R.attr.colorSurface)
                 val surfaceDimColor = resolveThemeColor(com.google.android.material.R.attr.colorSurfaceDim)
                 val onSurfaceVariantColor = resolveThemeColor(com.google.android.material.R.attr.colorOnSurfaceVariant)
@@ -412,7 +463,6 @@ class SentenceDetailActivity : AppCompatActivity() {
                 val primaryColor = resolvePrimaryColor()
                 val density = resources.displayMetrics.density
 
-                // Move focused target word to the front while preserving order of all other chips.
                 val orderedCandidates = if (focusExpression != null) {
                     candidates.sortedByDescending {
                         it.expression == focusExpression && it.itemType == focusItemType
@@ -423,30 +473,27 @@ class SentenceDetailActivity : AppCompatActivity() {
 
                 for (candidate in orderedCandidates) {
                     val chipBinding = ItemSentenceChipBinding.inflate(
-                        layoutInflater, binding.wordChipGroup, false,
+                        layoutInflater, b.wordChipGroup, false,
                     )
                     val chip: Chip = chipBinding.root
                     chip.text = candidate.expression
                     when (candidate.visibility) {
                         ItemVisibility.ACTIVE -> {
-                            // Active: cohesive M3 tonal step below the primaryContainer target chip.
-                            chip.chipBackgroundColor = android.content.res.ColorStateList.valueOf(secondaryContainerColor)
+                            chip.chipBackgroundColor = ColorStateList.valueOf(secondaryContainerColor)
                             chip.setTextColor(onSecondaryContainerColor)
                             chip.chipStrokeWidth = 0f
                             chip.elevation = 4f
                         }
                         ItemVisibility.HIDDEN -> {
-                            // Hidden: transparent/surface outline with muted text.
-                            chip.chipBackgroundColor = android.content.res.ColorStateList.valueOf(surfaceColor)
+                            chip.chipBackgroundColor = ColorStateList.valueOf(surfaceColor)
                             chip.setTextColor(onSurfaceVariantColor)
-                            chip.chipStrokeColor = android.content.res.ColorStateList.valueOf(outlineVariantColor)
+                            chip.chipStrokeColor = ColorStateList.valueOf(outlineVariantColor)
                             chip.chipStrokeWidth = 1f * density
                         }
                         ItemVisibility.ARCHIVED -> {
-                            // Archived: dimmed ghosted chip.
-                            chip.chipBackgroundColor = android.content.res.ColorStateList.valueOf(surfaceDimColor)
+                            chip.chipBackgroundColor = ColorStateList.valueOf(surfaceDimColor)
                             chip.setTextColor(onSurfaceVariantColor)
-                            chip.chipStrokeColor = android.content.res.ColorStateList.valueOf(outlineVariantColor)
+                            chip.chipStrokeColor = ColorStateList.valueOf(outlineVariantColor)
                             chip.chipStrokeWidth = 1f * density
                             chip.alpha = 0.45f
                         }
@@ -454,41 +501,36 @@ class SentenceDetailActivity : AppCompatActivity() {
                     val isFocused = candidate.expression == focusExpression &&
                         candidate.itemType == focusItemType
                     if (isFocused) {
-                        // Keep visibility fill/text intact so ACTIVE vs HIDDEN vs ARCHIVED stays readable;
-                        // highlight the target word solely with position-first + 2dp primary border.
-                        chip.chipStrokeColor = android.content.res.ColorStateList.valueOf(primaryColor)
+                        chip.chipStrokeColor = ColorStateList.valueOf(primaryColor)
                         chip.chipStrokeWidth = 2f * density
                     }
                     chip.setOnClickListener {
                         if (isFocused && fromWordDetail) {
-                            finish()
+                            navigator?.pop()
                         } else {
-                            startActivity(
-                                WordGrammarDetailActivity.newIntent(
-                                    context = this,
+                            navigator?.push(
+                                WordGrammarDetailFragment.newInstance(
                                     occurrenceId = candidate.occurrenceId,
                                     languageTag = languageTag,
                                     itemType = candidate.itemType,
                                     expression = candidate.expression,
-                                ).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                                ),
                             )
                         }
                     }
-                    binding.wordChipGroup.addView(chip)
+                    b.wordChipGroup.addView(chip)
                 }
-                // 編集: word-list editor entry, chip-styled like the words but in the
-                // primary color (user UI tweak 2026-11-13: "same styling except the text
-                // and border color ... pink, the primary color").
+
                 val editorChipBinding = ItemSentenceChipBinding.inflate(
-                    layoutInflater, binding.wordChipGroup, false,
+                    layoutInflater, b.wordChipGroup, false,
                 )
                 val editorChip: Chip = editorChipBinding.root
                 editorChip.text = getString(R.string.word_editor_edit)
                 val primary = resolvePrimaryColor()
                 editorChip.setTextColor(primary)
-                editorChip.chipStrokeColor = android.content.res.ColorStateList.valueOf(primary)
+                editorChip.chipStrokeColor = ColorStateList.valueOf(primary)
                 editorChip.setOnClickListener { if (!editorBusy) openEditor() }
-                binding.wordChipGroup.addView(editorChip)
+                b.wordChipGroup.addView(editorChip)
             }
         }
     }
@@ -504,53 +546,57 @@ class SentenceDetailActivity : AppCompatActivity() {
             } else {
                 miningRepository.getSentenceCandidatesForMedia(mediaId, sentence)
             }
-            runOnUiThread {
+            activity?.runOnUiThread {
                 editorBusy = false
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                binding.wordEditorRows.removeAllViews()
+                val b = _binding ?: return@runOnUiThread
+                if (!isAdded) return@runOnUiThread
+                b.wordEditorRows.removeAllViews()
                 editorRows.clear()
                 for (candidate in candidates) {
                     addEditorRow(candidate.itemType, candidate.expression, candidate.expression)
                 }
-                binding.wordChipGroup.visibility = View.GONE
-                binding.wordEditorContainer.visibility = View.VISIBLE
+                b.wordChipGroup.visibility = View.GONE
+                b.wordEditorContainer.visibility = View.VISIBLE
             }
         }
     }
 
     private fun addEditorRow(type: ItemType?, originalExpression: String?, initialText: String) {
-        val rowInput = EditText(this).apply {
+        val ctx = context ?: return
+        val b = _binding ?: return
+        val rowInput = EditText(ctx).apply {
             setText(initialText)
             hint = getString(R.string.word_editor_add_hint)
             isSingleLine = true
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val rowView = LinearLayout(this).apply {
+        val rowView = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
             setPadding(0, 6, 0, 6)
         }
         val deleteButton = MaterialButton(
-            this, null,
+            ctx, null,
             com.google.android.material.R.style.Widget_Material3_Button_TextButton,
         ).apply {
             text = getString(R.string.word_editor_delete)
             setOnClickListener {
                 val row = editorRows.firstOrNull { it.view === rowView } ?: return@setOnClickListener
                 editorRows.remove(row)
-                binding.wordEditorRows.removeView(rowView)
+                _binding?.wordEditorRows?.removeView(rowView)
             }
         }
         rowView.addView(rowInput)
         rowView.addView(deleteButton)
-        binding.wordEditorRows.addView(rowView)
+        b.wordEditorRows.addView(rowView)
         editorRows.add(EditorRow(type, originalExpression, rowInput, rowView))
     }
 
     private fun closeEditor() {
-        binding.wordEditorContainer.visibility = View.GONE
-        binding.wordChipGroup.visibility = View.VISIBLE
-        binding.wordEditorRows.removeAllViews()
+        val b = _binding ?: return
+        b.wordEditorContainer.visibility = View.GONE
+        b.wordChipGroup.visibility = View.VISIBLE
+        b.wordEditorRows.removeAllViews()
         editorRows.clear()
     }
 
@@ -568,20 +614,21 @@ class SentenceDetailActivity : AppCompatActivity() {
                     pipelineRunner().saveSentenceWordsForMedia(mediaId, languageTag, sentence, rows)
                 }
             }
-            runOnUiThread {
+            activity?.runOnUiThread {
                 editorBusy = false
-                if (isFinishing || isDestroyed) return@runOnUiThread
+                val b = _binding ?: return@runOnUiThread
+                val ctx = context ?: return@runOnUiThread
+                if (!isAdded) return@runOnUiThread
                 result.fold(
                     onSuccess = { changes ->
                         closeEditor()
-                        Toast.makeText(this, getString(R.string.word_editor_saved, changes), Toast.LENGTH_SHORT).show()
+                        Toast.makeText(ctx, getString(R.string.word_editor_saved, changes), Toast.LENGTH_SHORT).show()
                         loadParsedWords()
-                        // undo delivery: the word-editor save recorded a whole-photo memento.
-                        UndoUi.maybeShow(binding.root, miningRepository) { loadParsedWords() }
+                        UndoUi.maybeShow(b.root, miningRepository) { loadParsedWords() }
                     },
                     onFailure = { error ->
                         Toast.makeText(
-                            this,
+                            ctx,
                             getString(R.string.wizard_create_failed, error.message ?: "?"),
                             Toast.LENGTH_LONG,
                         ).show()
@@ -591,9 +638,6 @@ class SentenceDetailActivity : AppCompatActivity() {
         }
     }
 
-    /** Provenance header (user request 2026-11-26): "Series - S1-E1  Episode title".
-     *  Photo rows resolve kind='photo' -> no line; video rows whose library entry is
-     *  gone still show the S/E label from the stored video id. */
     private fun loadProvenance() {
         if (mediaId < 0L) return
         ioExecutor.execute {
@@ -601,19 +645,21 @@ class SentenceDetailActivity : AppCompatActivity() {
             val line = pro?.let {
                 VideoSourceLabel.display(it.seriesName, it.episodeLabel, it.episodeTitle)
             }
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
+            activity?.runOnUiThread {
+                val b = _binding ?: return@runOnUiThread
+                if (!isAdded) return@runOnUiThread
                 if (line != null) {
-                    binding.provenanceLine.text = line
-                    binding.provenanceLine.visibility = View.VISIBLE
+                    b.provenanceLine.text = line
+                    b.provenanceLine.visibility = View.VISIBLE
                 }
             }
         }
     }
 
     private fun confirmDeleteSentence() {
+        val ctx = context ?: return
         if (deleteBusy || mediaId < 0L) return
-        androidx.appcompat.app.AlertDialog.Builder(this)
+        AlertDialog.Builder(ctx)
             .setTitle(R.string.sentence_delete_confirm_title)
             .setMessage(getString(R.string.sentence_delete_confirm_message, sentence.take(80)))
             .setNegativeButton(R.string.word_editor_cancel, null)
@@ -626,19 +672,18 @@ class SentenceDetailActivity : AppCompatActivity() {
         deleteBusy = true
         ioExecutor.execute {
             val result = runCatching { pipelineRunner().deleteSentence(mediaId, sentence) }
-            runOnUiThread {
+            activity?.runOnUiThread {
                 deleteBusy = false
-                if (isFinishing || isDestroyed) return@runOnUiThread
+                val ctx = context ?: return@runOnUiThread
+                if (!isAdded || _binding == null) return@runOnUiThread
                 result.fold(
                     onSuccess = {
-                        Toast.makeText(this, R.string.sentence_deleted, Toast.LENGTH_SHORT).show()
-                        // leave the screen the sentence was on; the parent list reloads
-                        // its own content, and the undo snackbar is delivered there
-                        finish()
+                        Toast.makeText(ctx, R.string.sentence_deleted, Toast.LENGTH_SHORT).show()
+                        navigator?.pop()
                     },
                     onFailure = { error ->
                         Toast.makeText(
-                            this,
+                            ctx,
                             getString(R.string.wizard_create_failed, error.message ?: "?"),
                             Toast.LENGTH_LONG,
                         ).show()
@@ -648,36 +693,34 @@ class SentenceDetailActivity : AppCompatActivity() {
         }
     }
 
-    private var runner: MiningPipelineRunner? = null
-
-    /** Built lazily: only the editor save needs the full analysis/dictionary pipeline. */
     private fun pipelineRunner(): MiningPipelineRunner = runner ?: MiningPipelineRunner.createDefault(
-        context = this,
+        context = requireContext().applicationContext,
         miningRepository = miningRepository,
-        dictionaryRepository = DictionaryRepository(this),
-        shinjitaiRepository = ShinjitaiRepository(this),
-        hskRepository = HskRepository(this),
+        dictionaryRepository = DictionaryRepository(requireContext().applicationContext),
+        shinjitaiRepository = ShinjitaiRepository(requireContext().applicationContext),
+        hskRepository = HskRepository(requireContext().applicationContext),
     ).also { runner = it }
 
     private fun loadPhoto() {
         if (photoId < 0L) return
+        val appCtx = context?.applicationContext ?: return
         ioExecutor.execute {
             val photo = miningRepository.getPhoto(photoId)
             val bitmap = photo?.let {
                 runCatching {
-                    PhotoThumbnailCache.decodeFullResolutionOriented(this, it.contentUri)
+                    PhotoThumbnailCache.decodeFullResolutionOriented(appCtx, it.contentUri)
                 }.getOrNull()
             }
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                if (photo == null) return@runOnUiThread
+            activity?.runOnUiThread {
+                val b = _binding ?: return@runOnUiThread
+                val ctx = context ?: return@runOnUiThread
+                if (!isAdded || photo == null) return@runOnUiThread
                 if (bitmap != null) {
-                    binding.photoImage.setImageBitmap(bitmap)
-                    binding.photoImage.visibility = View.VISIBLE
-                    binding.photoImage.setOnClickListener {
-                        startActivity(
-                            PhotoDetailActivity.newIntent(
-                                context = this,
+                    b.photoImage.setImageBitmap(bitmap)
+                    b.photoImage.visibility = View.VISIBLE
+                    b.photoImage.setOnClickListener {
+                        navigator?.push(
+                            PhotoDetailFragment.newInstance(
                                 mediaStoreId = photo.mediaStoreId,
                                 contentUri = photo.contentUri,
                                 dateAdded = photo.dateAdded,
@@ -689,25 +732,25 @@ class SentenceDetailActivity : AppCompatActivity() {
         }
     }
 
-    /** colorPrimary from the theme (Material3 dynamic; pink on this device's palette). */
     private fun resolvePrimaryColor(): Int =
         resolveThemeColor(com.google.android.material.R.attr.colorPrimary)
 
     private fun resolveThemeColor(attr: Int): Int {
-        val tv = android.util.TypedValue()
-        theme.resolveAttribute(attr, tv, true)
+        val ctx = requireContext()
+        val tv = TypedValue()
+        ctx.theme.resolveAttribute(attr, tv, true)
         return if (tv.resourceId != 0) {
-            androidx.core.content.ContextCompat.getColor(this, tv.resourceId)
+            ContextCompat.getColor(ctx, tv.resourceId)
         } else {
             tv.data
         }
     }
 
-    // ---- Stage-3 Step 3 + v17: lazy video screenshot + audio preview, permanent save & adjust ----
+    // ---- Video screenshot + audio preview, permanent save & adjust ----
 
     private fun loadVideoMediaState() {
         if (photoId >= 0L || mediaId < 0L) return
-        val appCtx = applicationContext
+        val appCtx = context?.applicationContext ?: return
         ioExecutor.execute {
             val saved = miningRepository.getSavedVideoClip(mediaId, sentence)
                 ?.takeIf { it.hasValidFiles(appCtx) }
@@ -721,8 +764,9 @@ class SentenceDetailActivity : AppCompatActivity() {
                 null
             }
             val bmp = mediaPair?.first?.let { runCatching { BitmapFactory.decodeFile(it.absolutePath) }.getOrNull() }
-            runOnUiThread {
-                if (isFinishing || isDestroyed) {
+            activity?.runOnUiThread {
+                val b = _binding
+                if (!isAdded || b == null) {
                     bmp?.recycle()
                     return@runOnUiThread
                 }
@@ -730,12 +774,12 @@ class SentenceDetailActivity : AppCompatActivity() {
                 savedVideoClip = saved
                 currentSliceOffsetMs = saved?.offsetMs ?: settings?.offsetMs ?: 0
                 currentSliceAudioTrack = saved?.audioTrack ?: settings?.audioTrack
-                binding.contextLinesButton.visibility = if (ctx != null) View.VISIBLE else View.GONE
+                b.contextLinesButton.visibility = if (ctx != null) View.VISIBLE else View.GONE
                 if (saved == null && ctx == null) {
                     bmp?.recycle()
                     return@runOnUiThread
                 }
-                binding.videoMediaControls.visibility = View.VISIBLE
+                b.videoMediaControls.visibility = View.VISIBLE
                 if (mediaPair != null && bmp != null) {
                     applyVideoSliceVisuals(
                         bmp = bmp,
@@ -746,10 +790,10 @@ class SentenceDetailActivity : AppCompatActivity() {
                     )
                 } else {
                     bmp?.recycle()
-                    binding.loadVideoMediaButton.visibility = View.VISIBLE
-                    binding.playVideoAudioButton.visibility = View.GONE
-                    binding.saveVideoClipButton.visibility = View.GONE
-                    binding.adjustVideoMediaButton.visibility = View.GONE
+                    b.loadVideoMediaButton.visibility = View.VISIBLE
+                    b.playVideoAudioButton.visibility = View.GONE
+                    b.saveVideoClipButton.visibility = View.GONE
+                    b.adjustVideoMediaButton.visibility = View.GONE
                 }
             }
         }
@@ -757,9 +801,9 @@ class SentenceDetailActivity : AppCompatActivity() {
 
     private fun openSentenceContext() {
         val ctx = videoCueCtx ?: return
-        startActivity(
-            SentenceContextActivity.newIntent(
-                context = this,
+        val b = _binding ?: return
+        navigator?.push(
+            SentenceContextFragment.newInstance(
                 mediaId = mediaId,
                 docId = ctx.docId,
                 videoId = ctx.videoId,
@@ -767,26 +811,27 @@ class SentenceDetailActivity : AppCompatActivity() {
                 sentence = sentence,
                 languageTag = languageTag,
                 cueId = cueId,
-                provenanceLabel = binding.provenanceLine.text?.toString().orEmpty(),
+                provenanceLabel = b.provenanceLine.text?.toString().orEmpty(),
             ),
         )
     }
 
     private fun fetchVideoSlice(forceRefresh: Boolean) {
         val ctx = videoCueCtx ?: return
+        val b = _binding ?: return
+        val appCtx = context?.applicationContext ?: return
         if (sliceBusy) return
         sliceBusy = true
         stopVideoAudio()
-        binding.loadVideoMediaButton.isEnabled = false
-        binding.playVideoAudioButton.isEnabled = false
-        binding.saveVideoClipButton.isEnabled = false
-        binding.adjustVideoMediaButton.isEnabled = false
-        binding.videoMediaStatusText.visibility = View.VISIBLE
-        binding.videoMediaStatusText.text = getString(R.string.video_slice_load)
+        b.loadVideoMediaButton.isEnabled = false
+        b.playVideoAudioButton.isEnabled = false
+        b.saveVideoClipButton.isEnabled = false
+        b.adjustVideoMediaButton.isEnabled = false
+        b.videoMediaStatusText.visibility = View.VISIBLE
+        b.videoMediaStatusText.text = getString(R.string.video_slice_load)
 
-        val appCtx = applicationContext
         val wasSaved = savedVideoClip != null
-        val provenance = binding.provenanceLine.text?.toString().orEmpty()
+        val provenance = b.provenanceLine.text?.toString().orEmpty()
         AppIo.media.execute {
             val result = runCatching {
                 val repo = MiningRepository(appCtx)
@@ -800,15 +845,13 @@ class SentenceDetailActivity : AppCompatActivity() {
                         settings = settings,
                         forceRefresh = forceRefresh,
                         onStatus = { status ->
-                            runOnUiThread {
-                                if (!isFinishing && !isDestroyed) {
-                                    binding.videoMediaStatusText.text = status
+                            activity?.runOnUiThread {
+                                if (isAdded) {
+                                    _binding?.videoMediaStatusText?.text = status
                                 }
                             }
                         },
                     )
-                    // If this clip is already permanently saved, keep the saved copy in sync
-                    // with the newly re-sliced offset / audio track.
                     val updatedSaved = if (wasSaved) {
                         repo.saveVideoClip(
                             context = appCtx,
@@ -837,16 +880,17 @@ class SentenceDetailActivity : AppCompatActivity() {
                     repo.close()
                 }
             }
-            runOnUiThread {
+            activity?.runOnUiThread {
                 sliceBusy = false
-                if (isFinishing || isDestroyed) {
+                val curBinding = _binding
+                if (!isAdded || curBinding == null) {
                     result.getOrNull()?.third?.recycle()
                     return@runOnUiThread
                 }
-                binding.loadVideoMediaButton.isEnabled = true
-                binding.playVideoAudioButton.isEnabled = true
-                binding.saveVideoClipButton.isEnabled = true
-                binding.adjustVideoMediaButton.isEnabled = true
+                curBinding.loadVideoMediaButton.isEnabled = true
+                curBinding.playVideoAudioButton.isEnabled = true
+                curBinding.saveVideoClipButton.isEnabled = true
+                curBinding.adjustVideoMediaButton.isEnabled = true
                 result.fold(
                     onSuccess = { (files, meta, bmp) ->
                         val (settings, updatedSaved) = meta
@@ -860,11 +904,11 @@ class SentenceDetailActivity : AppCompatActivity() {
                             isSaved = savedVideoClip != null,
                             canAdjust = true,
                         )
-                        binding.videoMediaStatusText.visibility = View.GONE
+                        curBinding.videoMediaStatusText.visibility = View.GONE
                     },
                     onFailure = { err ->
-                        binding.videoMediaStatusText.visibility = View.VISIBLE
-                        binding.videoMediaStatusText.text =
+                        curBinding.videoMediaStatusText.visibility = View.VISIBLE
+                        curBinding.videoMediaStatusText.text =
                             getString(R.string.video_slice_failed, err.message ?: err.javaClass.simpleName)
                     },
                 )
@@ -879,30 +923,32 @@ class SentenceDetailActivity : AppCompatActivity() {
         isSaved: Boolean,
         canAdjust: Boolean,
     ) {
+        val b = _binding ?: return
         currentVideoBitmap?.recycle()
         currentVideoBitmap = bmp
         currentVideoImageFile = imageFile
         currentVideoAudioFile = audioFile
-        binding.photoImage.setImageBitmap(bmp)
-        binding.photoImage.isClickable = false
-        binding.photoImage.isFocusable = false
-        binding.photoImage.setOnClickListener(null)
-        binding.photoImage.visibility = View.VISIBLE
-        binding.loadVideoMediaButton.visibility = View.GONE
-        binding.playVideoAudioButton.visibility = View.VISIBLE
-        binding.playVideoAudioButton.text = getString(R.string.video_slice_play)
-        binding.saveVideoClipButton.visibility = View.VISIBLE
-        binding.saveVideoClipButton.text = getString(
+        b.photoImage.setImageBitmap(bmp)
+        b.photoImage.isClickable = false
+        b.photoImage.isFocusable = false
+        b.photoImage.setOnClickListener(null)
+        b.photoImage.visibility = View.VISIBLE
+        b.loadVideoMediaButton.visibility = View.GONE
+        b.playVideoAudioButton.visibility = View.VISIBLE
+        b.playVideoAudioButton.text = getString(R.string.video_slice_play)
+        b.saveVideoClipButton.visibility = View.VISIBLE
+        b.saveVideoClipButton.text = getString(
             if (isSaved) R.string.video_slice_saved else R.string.video_slice_save,
         )
-        binding.adjustVideoMediaButton.visibility = if (canAdjust) View.VISIBLE else View.GONE
+        b.adjustVideoMediaButton.visibility = if (canAdjust) View.VISIBLE else View.GONE
     }
 
     private fun toggleSaveVideoClip() {
+        val b = _binding ?: return
+        val appCtx = context?.applicationContext ?: return
         if (sliceBusy || mediaId < 0L) return
-        val appCtx = applicationContext
         val existing = savedVideoClip
-        binding.saveVideoClipButton.isEnabled = false
+        b.saveVideoClipButton.isEnabled = false
         if (existing != null) {
             stopVideoAudio()
             val ctx = videoCueCtx
@@ -914,28 +960,29 @@ class SentenceDetailActivity : AppCompatActivity() {
                     val settings = miningRepository.stremioSettingsFor(it.videoId, it.baseId)
                     VideoSliceService.getCachedSlice(appCtx, it.docId, it.cue, settings)
                 }
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    binding.saveVideoClipButton.isEnabled = true
+                activity?.runOnUiThread {
+                    val cur = _binding ?: return@runOnUiThread
+                    val uiCtx = context ?: return@runOnUiThread
+                    if (!isAdded) return@runOnUiThread
+                    cur.saveVideoClipButton.isEnabled = true
                     if (removed) {
                         savedVideoClip = null
-                        Toast.makeText(this, R.string.video_slice_unsaved_toast, Toast.LENGTH_SHORT).show()
+                        Toast.makeText(uiCtx, R.string.video_slice_unsaved_toast, Toast.LENGTH_SHORT).show()
                         if (fallbackCache != null) {
                             currentVideoImageFile = fallbackCache.first
                             currentVideoAudioFile = fallbackCache.second
-                            binding.saveVideoClipButton.text = getString(R.string.video_slice_save)
+                            cur.saveVideoClipButton.text = getString(R.string.video_slice_save)
                         } else {
-                            // Permanent files were deleted and cache no longer has a copy.
                             currentVideoImageFile = null
                             currentVideoAudioFile = null
                             currentVideoBitmap?.recycle()
                             currentVideoBitmap = null
-                            binding.photoImage.setImageDrawable(null)
-                            binding.photoImage.visibility = View.GONE
-                            binding.playVideoAudioButton.visibility = View.GONE
-                            binding.saveVideoClipButton.visibility = View.GONE
-                            binding.adjustVideoMediaButton.visibility = View.GONE
-                            binding.loadVideoMediaButton.visibility =
+                            cur.photoImage.setImageDrawable(null)
+                            cur.photoImage.visibility = View.GONE
+                            cur.playVideoAudioButton.visibility = View.GONE
+                            cur.saveVideoClipButton.visibility = View.GONE
+                            cur.adjustVideoMediaButton.visibility = View.GONE
+                            cur.loadVideoMediaButton.visibility =
                                 if (ctx != null) View.VISIBLE else View.GONE
                         }
                     }
@@ -945,15 +992,15 @@ class SentenceDetailActivity : AppCompatActivity() {
         }
 
         val imgFile = currentVideoImageFile ?: run {
-            binding.saveVideoClipButton.isEnabled = true
+            b.saveVideoClipButton.isEnabled = true
             return
         }
         val audFile = currentVideoAudioFile ?: run {
-            binding.saveVideoClipButton.isEnabled = true
+            b.saveVideoClipButton.isEnabled = true
             return
         }
         val ctx = videoCueCtx
-        val provenance = binding.provenanceLine.text?.toString().orEmpty()
+        val provenance = b.provenanceLine.text?.toString().orEmpty()
         val offsetMs = currentSliceOffsetMs
         val audioTrack = currentSliceAudioTrack
         ioExecutor.execute {
@@ -974,20 +1021,22 @@ class SentenceDetailActivity : AppCompatActivity() {
                     srcAudio = audFile,
                 )
             }
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                binding.saveVideoClipButton.isEnabled = true
+            activity?.runOnUiThread {
+                val cur = _binding ?: return@runOnUiThread
+                val uiCtx = context ?: return@runOnUiThread
+                if (!isAdded) return@runOnUiThread
+                cur.saveVideoClipButton.isEnabled = true
                 savedResult.fold(
                     onSuccess = { clip ->
                         savedVideoClip = clip
                         currentVideoImageFile = clip.imageFile(appCtx)
                         currentVideoAudioFile = clip.audioFile(appCtx)
-                        binding.saveVideoClipButton.text = getString(R.string.video_slice_saved)
-                        Toast.makeText(this, R.string.video_slice_saved_toast, Toast.LENGTH_SHORT).show()
+                        cur.saveVideoClipButton.text = getString(R.string.video_slice_saved)
+                        Toast.makeText(uiCtx, R.string.video_slice_saved_toast, Toast.LENGTH_SHORT).show()
                     },
                     onFailure = { err ->
                         Toast.makeText(
-                            this,
+                            uiCtx,
                             getString(R.string.video_slice_failed, err.message ?: err.javaClass.simpleName),
                             Toast.LENGTH_SHORT,
                         ).show()
@@ -1009,9 +1058,9 @@ class SentenceDetailActivity : AppCompatActivity() {
             val fresh = MediaPlayer().apply {
                 setDataSource(audioFile.absolutePath)
                 setOnCompletionListener {
-                    runOnUiThread {
-                        if (!isFinishing && !isDestroyed) {
-                            binding.playVideoAudioButton.text = getString(R.string.video_slice_play)
+                    activity?.runOnUiThread {
+                        if (isAdded) {
+                            _binding?.playVideoAudioButton?.text = getString(R.string.video_slice_play)
                         }
                     }
                     stopVideoAudio()
@@ -1020,10 +1069,12 @@ class SentenceDetailActivity : AppCompatActivity() {
                 start()
             }
             mediaPlayer = fresh
-            binding.playVideoAudioButton.text = getString(R.string.video_slice_stop)
+            _binding?.playVideoAudioButton?.text = getString(R.string.video_slice_stop)
         }.onFailure { err ->
             stopVideoAudio()
-            Toast.makeText(this, getString(R.string.video_slice_failed, err.message ?: "?"), Toast.LENGTH_SHORT).show()
+            context?.let {
+                Toast.makeText(it, getString(R.string.video_slice_failed, err.message ?: "?"), Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -1031,34 +1082,34 @@ class SentenceDetailActivity : AppCompatActivity() {
         runCatching { mediaPlayer?.stop() }
         runCatching { mediaPlayer?.release() }
         mediaPlayer = null
-        if (!isFinishing && !isDestroyed && ::binding.isInitialized) {
-            binding.playVideoAudioButton.text = getString(R.string.video_slice_play)
+        if (isAdded) {
+            _binding?.playVideoAudioButton?.text = getString(R.string.video_slice_play)
         }
     }
 
     private fun showVideoAdjustDialog() {
         val ctx = videoCueCtx ?: return
+        val uiCtx = context ?: return
         if (sliceBusy) return
         val current = miningRepository.stremioSettingsFor(ctx.videoId, ctx.baseId)
-        val container = LinearLayout(this).apply {
+        val container = LinearLayout(uiCtx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(32, 16, 32, 8)
         }
-        val offsetInput = EditText(this).apply {
+        val offsetInput = EditText(uiCtx).apply {
             hint = getString(R.string.video_slice_offset_hint)
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
             setText(current.offsetMs.toString())
         }
         container.addView(offsetInput)
 
-        // Quick offset nudges for BD/Web-DL subtitle shift tuning.
-        val nudgeRow = LinearLayout(this).apply {
+        val nudgeRow = LinearLayout(uiCtx).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, 4, 0, 8)
         }
         for (delta in listOf(-1000, -500, 500, 1000)) {
             nudgeRow.addView(
-                MaterialButton(this, null, com.google.android.material.R.style.Widget_Material3_Button_TextButton).apply {
+                MaterialButton(uiCtx, null, com.google.android.material.R.style.Widget_Material3_Button_TextButton).apply {
                     text = if (delta > 0) "+${delta / 1000.0}s" else "${delta / 1000.0}s"
                     textSize = 12f
                     minWidth = 0
@@ -1074,11 +1125,11 @@ class SentenceDetailActivity : AppCompatActivity() {
         container.addView(nudgeRow)
 
         val tracks = VideoSliceService.probedTracksFor(ctx.docId)
-        val radioGroup = RadioGroup(this)
+        val radioGroup = RadioGroup(uiCtx)
         val trackByBtn = HashMap<Int, Int?>()
         val autoId = View.generateViewId()
         trackByBtn[autoId] = null
-        radioGroup.addView(RadioButton(this).apply {
+        radioGroup.addView(RadioButton(uiCtx).apply {
             id = autoId
             text = "Auto (${current.subtitleLang})"
             textSize = 13f
@@ -1087,7 +1138,7 @@ class SentenceDetailActivity : AppCompatActivity() {
         for (t in tracks) {
             val btnId = View.generateViewId()
             trackByBtn[btnId] = t.trackIndex
-            radioGroup.addView(RadioButton(this).apply {
+            radioGroup.addView(RadioButton(uiCtx).apply {
                 id = btnId
                 text = t.displayLabel()
                 textSize = 13f
@@ -1096,7 +1147,7 @@ class SentenceDetailActivity : AppCompatActivity() {
         }
         radioGroup.check(checkedId)
         if (tracks.isNotEmpty()) {
-            container.addView(TextView(this).apply {
+            container.addView(TextView(uiCtx).apply {
                 text = "音声トラック"
                 textSize = 12f
                 setPadding(0, 8, 0, 4)
@@ -1104,7 +1155,7 @@ class SentenceDetailActivity : AppCompatActivity() {
             container.addView(radioGroup)
         }
 
-        AlertDialog.Builder(this)
+        AlertDialog.Builder(uiCtx)
             .setTitle(R.string.video_slice_adjust_title)
             .setView(container)
             .setNegativeButton(R.string.word_editor_cancel, null)
@@ -1120,32 +1171,19 @@ class SentenceDetailActivity : AppCompatActivity() {
             .show()
     }
 
-    override fun onStop() {
-        stopVideoAudio()
-        super.onStop()
-    }
-
-    override fun onDestroy() {
-        stopVideoAudio()
-        currentVideoBitmap?.recycle()
-        currentVideoBitmap = null
-        miningRepository.close()
-        super.onDestroy()
-    }
-
     companion object {
-        private const val EXTRA_PHOTO_ID = "extra_photo_id"
-        private const val EXTRA_SENTENCE = "extra_sentence"
-        private const val EXTRA_LANGUAGE_TAG = "extra_language_tag"
-        private const val EXTRA_MEDIA_ID = "extra_media_id"
-        private const val EXTRA_CUE_ID = "extra_cue_id"
-        private const val EXTRA_FOCUS_EXPRESSION = "extra_focus_expression"
-        private const val EXTRA_FOCUS_ITEM_TYPE = "extra_focus_item_type"
-        private const val EXTRA_FOCUS_OCCURRENCE_ID = "extra_focus_occurrence_id"
-        private const val EXTRA_FROM_WORD_DETAIL = "extra_from_word_detail"
+        private const val ARG_PHOTO_ID = "arg_photo_id"
+        private const val ARG_SENTENCE = "arg_sentence"
+        private const val ARG_LANGUAGE_TAG = "arg_language_tag"
+        private const val ARG_MEDIA_ID = "arg_media_id"
+        private const val ARG_CUE_ID = "arg_cue_id"
+        private const val ARG_FOCUS_EXPRESSION = "arg_focus_expression"
+        private const val ARG_FOCUS_ITEM_TYPE = "arg_focus_item_type"
+        private const val ARG_FOCUS_OCCURRENCE_ID = "arg_focus_occurrence_id"
+        private const val ARG_FROM_WORD_DETAIL = "arg_from_word_detail"
+        private const val STATE_SENTENCE = "state_sentence"
 
-        fun newIntent(
-            context: Context,
+        fun newInstance(
             photoId: Long,
             sentence: String,
             languageTag: LanguageTag,
@@ -1155,17 +1193,19 @@ class SentenceDetailActivity : AppCompatActivity() {
             focusItemType: ItemType = ItemType.WORD,
             focusOccurrenceId: Long = -1L,
             fromWordDetail: Boolean = false,
-        ): Intent = Intent(context, SentenceDetailActivity::class.java).apply {
-            putExtra(EXTRA_PHOTO_ID, photoId)
-            putExtra(EXTRA_SENTENCE, sentence)
-            putExtra(EXTRA_LANGUAGE_TAG, languageTag.name)
-            putExtra(EXTRA_MEDIA_ID, mediaId)
-            putExtra(EXTRA_CUE_ID, cueId)
-            if (!focusExpression.isNullOrBlank()) {
-                putExtra(EXTRA_FOCUS_EXPRESSION, focusExpression)
-                putExtra(EXTRA_FOCUS_ITEM_TYPE, focusItemType.name)
-                putExtra(EXTRA_FOCUS_OCCURRENCE_ID, focusOccurrenceId)
-                putExtra(EXTRA_FROM_WORD_DETAIL, fromWordDetail)
+        ): SentenceDetailFragment = SentenceDetailFragment().apply {
+            arguments = Bundle().apply {
+                putLong(ARG_PHOTO_ID, photoId)
+                putString(ARG_SENTENCE, sentence)
+                putString(ARG_LANGUAGE_TAG, languageTag.name)
+                putLong(ARG_MEDIA_ID, mediaId)
+                putLong(ARG_CUE_ID, cueId)
+                if (!focusExpression.isNullOrBlank()) {
+                    putString(ARG_FOCUS_EXPRESSION, focusExpression)
+                    putString(ARG_FOCUS_ITEM_TYPE, focusItemType.name)
+                    putLong(ARG_FOCUS_OCCURRENCE_ID, focusOccurrenceId)
+                    putBoolean(ARG_FROM_WORD_DETAIL, fromWordDetail)
+                }
             }
         }
     }

@@ -91,9 +91,8 @@ class UserDictionaryController(
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
         row.setOnClickListener {
-            activity.startActivity(
-                WordGrammarDetailActivity.newIntent(
-                    context = activity,
+            (activity as? AppNavigator)?.push(
+                WordGrammarDetailFragment.newInstance(
                     occurrenceId = -1L,
                     languageTag = LanguageTag.JAPANESE,
                     itemType = ItemType.WORD,

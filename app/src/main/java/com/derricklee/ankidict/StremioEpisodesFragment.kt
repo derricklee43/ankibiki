@@ -18,19 +18,17 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
-import androidx.appcompat.app.AppCompatActivity
+import androidx.fragment.app.Fragment
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.derricklee.ankidict.databinding.ActivityStremioEpisodesBinding
-import java.io.File
 import java.util.Locale
 
 /**
- * Episode screen (design §3): checkboxes pre-checked watched-unmined (S0-B bitfield;
- * unopinionated per D5 — the user checks whatever they want, warnings-free), per-show
- * gear settings (D1), whole-episode extraction onto the serial pipeline lane.
+ * Stremio show episodes Fragment hosted inside a [TabHostFragment] back stack.
+ * Receives live queue updates from [MainActivity]'s global banner via [MiningQueueObserver].
  */
-class StremioEpisodesActivity : AppCompatActivity() {
+class StremioEpisodesFragment : Fragment(), MiningQueueObserver {
 
     private data class EpisodeRow(
         val episode: MetaEpisode,
@@ -40,76 +38,78 @@ class StremioEpisodesActivity : AppCompatActivity() {
         val isResumeSlot: Boolean,
     )
 
-    private lateinit var binding: ActivityStremioEpisodesBinding
+    private var _binding: ActivityStremioEpisodesBinding? = null
+    private val binding get() = _binding!!
+
     private lateinit var miningRepository: MiningRepository
     private lateinit var prefs: StremioPrefs
-    private lateinit var miningBannerController: MiningProgressBannerController
     private val rows = ArrayList<EpisodeRow>()
     private lateinit var adapter: EpisodeAdapter
     private var baseId = ""
     private var mediaType = "series"
     private var showName = ""
     private var latestQueueSnapshot: MiningQueueSnapshot = MiningQueueSnapshot()
-    private var lastObservedFinishedSeq: Long = 0L
     @Volatile private var deleting = false
     @Volatile private var probing = false
 
+    private val navigator: AppNavigator? get() = activity as? AppNavigator
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        binding = ActivityStremioEpisodesBinding.inflate(layoutInflater)
-        setContentView(binding.root)
-        val baseLeft = binding.root.paddingLeft
-        val baseTop = binding.root.paddingTop
-        val baseRight = binding.root.paddingRight
-        val baseBottom = binding.root.paddingBottom
-        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(binding.root) { v, insets ->
-            val i = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars())
-            v.setPadding(baseLeft + i.left, baseTop + i.top, baseRight + i.right, baseBottom + i.bottom)
-            insets
-        }
-        miningRepository = MiningPipelineHolder.repositoryOf(this)
-        prefs = StremioPrefs(this)
-        baseId = intent.getStringExtra("base_id").orEmpty()
-        mediaType = intent.getStringExtra("type") ?: "series"
-        showName = intent.getStringExtra("name").orEmpty()
+        val ctx = requireContext()
+        miningRepository = MiningPipelineHolder.repositoryOf(ctx)
+        prefs = StremioPrefs(ctx)
+        val args = arguments
+        baseId = args?.getString(ARG_BASE_ID).orEmpty()
+        mediaType = args?.getString(ARG_TYPE) ?: "series"
+        showName = args?.getString(ARG_NAME).orEmpty()
+        latestQueueSnapshot = MiningJobQueue.snapshot()
+    }
+
+    override fun onCreateView(
+        inflater: LayoutInflater,
+        container: ViewGroup?,
+        savedInstanceState: Bundle?,
+    ): View {
+        _binding = ActivityStremioEpisodesBinding.inflate(inflater, container, false)
+        return binding.root
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+
         binding.showTitle.text = showName
 
         adapter = EpisodeAdapter()
-        binding.episodeList.layoutManager = LinearLayoutManager(this)
+        binding.episodeList.layoutManager = LinearLayoutManager(requireContext())
         binding.episodeList.adapter = adapter
         binding.gearButton.setOnClickListener { showSettings(scopeKey = baseId) }
         binding.extractButton.setOnClickListener { extractSelected() }
         binding.deleteButton.setOnClickListener { confirmDeleteSelected() }
-        MiningJobQueue.recoverInterruptedIfNeeded(this)
-        latestQueueSnapshot = MiningJobQueue.snapshot()
-        lastObservedFinishedSeq = latestQueueSnapshot.finishedSeq
-        miningBannerController = MiningProgressBannerController(
-            activity = this,
-            binding = binding.miningProgressBanner,
-            onSnapshot = ::onQueueSnapshot,
-        )
+
         loadEpisodes()
     }
 
-    override fun onStart() {
-        super.onStart()
-        miningBannerController.start()
+    override fun onResume() {
+        super.onResume()
+        val snap = MiningJobQueue.snapshot()
+        latestQueueSnapshot = snap
+        if (rows.isNotEmpty()) refreshLedgerOnly()
     }
 
-    override fun onStop() {
-        miningBannerController.stop()
-        super.onStop()
+    override fun onDestroyView() {
+        _binding = null
+        super.onDestroyView()
     }
 
-    private fun onQueueSnapshot(snapshot: MiningQueueSnapshot) {
+    override fun onMiningQueueSnapshot(snapshot: MiningQueueSnapshot, jobJustFinished: Boolean) {
         val prev = latestQueueSnapshot
         latestQueueSnapshot = snapshot
-        if (snapshot.finishedSeq != lastObservedFinishedSeq) {
-            lastObservedFinishedSeq = snapshot.finishedSeq
+        if (!isAdded || _binding == null) return
+        if (jobJustFinished) {
             refreshLedgerOnly()
             return
         }
-        // Refresh only rows belonging to this show whose live queue state changed.
         if (rows.isEmpty()) return
         for (i in rows.indices) {
             val videoId = rows[i].episode.episodeId
@@ -122,13 +122,13 @@ class StremioEpisodesActivity : AppCompatActivity() {
     }
 
     private fun refreshLedgerOnly() {
-        val appCtx = applicationContext
+        val appCtx = context?.applicationContext ?: return
         AppIo.io.execute {
             val ledgerByEpisode = runCatching {
                 MiningPipelineHolder.repositoryOf(appCtx).loadStremioLedgerByEpisode()
             }.getOrNull() ?: return@execute
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
+            activity?.runOnUiThread {
+                if (!isAdded || _binding == null) return@runOnUiThread
                 for (i in rows.indices) {
                     val cur = rows[i]
                     val fresh = ledgerByEpisode[cur.episode.episodeId]
@@ -152,8 +152,10 @@ class StremioEpisodesActivity : AppCompatActivity() {
                     AddonResources(UrlStremioTransport()).metaEpisodes(it, mediaType, baseId)
                 } ?: emptyList()
             }.onFailure { e ->
-                runOnUiThread {
-                    binding.statusLine.text = "meta fetch failed: ${e.message?.take(120)}"
+                activity?.runOnUiThread {
+                    if (isAdded) {
+                        _binding?.statusLine?.text = "meta fetch failed: ${e.message?.take(120)}"
+                    }
                 }
             }.getOrDefault(emptyList())
             val bitfield = WatchedBitfield.decode(
@@ -167,17 +169,18 @@ class StremioEpisodesActivity : AppCompatActivity() {
                 EpisodeRow(
                     episode = ep,
                     watchedHint = watched,
-                    // USER RULING 2026-11-26: nothing is pre-selected; the watched
-                    // hint is display-only (supersedes the design default of
-                    // watched && unmined pre-checked).
                     selected = false,
                     ledger = ledger,
                     isResumeSlot = resumeVideoId == ep.episodeId,
                 )
             }
-            runOnUiThread {
-                rows.clear(); rows.addAll(built); adapter.notifyDataSetChanged()
-                binding.statusLine.text = when {
+            activity?.runOnUiThread {
+                val b = _binding ?: return@runOnUiThread
+                if (!isAdded) return@runOnUiThread
+                rows.clear()
+                rows.addAll(built)
+                adapter.notifyDataSetChanged()
+                b.statusLine.text = when {
                     metaAddon == null -> "no meta addon cached — Refresh the console first"
                     built.isEmpty() -> "no episodes found (S0-C kill branch: check addon)"
                     else -> "${built.count { it.watchedHint }}/${built.size} watched"
@@ -187,36 +190,37 @@ class StremioEpisodesActivity : AppCompatActivity() {
     }
 
     private fun showSettings(scopeKey: String) {
+        val ctx = context ?: return
         val current = miningRepository.readStremioSettings(scopeKey)
             ?: miningRepository.stremioSettingsFor(scopeKey, scopeKey)
-        val langInput = EditText(this).apply {
+        val langInput = EditText(ctx).apply {
             hint = "subtitle language code (jpn/eng/...)"
             setText(current.subtitleLang)
         }
-        val patternInput = EditText(this).apply {
+        val patternInput = EditText(ctx).apply {
             hint = "release-name pattern (e.g. group name; blank = first)"
             setText(current.subtitlePattern.orEmpty())
         }
-        val pinInput = EditText(this).apply {
+        val pinInput = EditText(ctx).apply {
             hint = "exact subtitle filename pin (blank = none)"
             setText(current.subtitlePin.orEmpty())
         }
-        val offsetInput = EditText(this).apply {
+        val offsetInput = EditText(ctx).apply {
             hint = "offset ms (stored for media phase; no effect on text)"
             setText(current.offsetMs.toString())
         }
-        val audioTrackSummary = TextView(this).apply {
+        val audioTrackSummary = TextView(ctx).apply {
             text = "Audio track: ${current.audioTrack?.let { "#$it" } ?: "auto (${current.subtitleLang})"}"
             textSize = 13f
             setPadding(8, 12, 8, 4)
         }
-        val container = LinearLayout(this).apply {
+        val container = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(24, 12, 24, 8)
             addView(langInput); addView(patternInput); addView(pinInput); addView(offsetInput)
             addView(audioTrackSummary)
         }
-        val builder = AlertDialog.Builder(this)
+        val builder = AlertDialog.Builder(ctx)
             .setTitle("Settings for $scopeKey")
             .setView(container)
             .setPositiveButton("Save") { _, _ ->
@@ -231,7 +235,7 @@ class StremioEpisodesActivity : AppCompatActivity() {
                     ),
                     System.currentTimeMillis(),
                 )
-                Toast.makeText(this, "settings saved", Toast.LENGTH_SHORT).show()
+                Toast.makeText(ctx, "settings saved", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Cancel", null)
         if (scopeKey != baseId) {
@@ -243,7 +247,7 @@ class StremioEpisodesActivity : AppCompatActivity() {
         if (scopeKey != baseId) {
             val row = rows.firstOrNull { it.episode.episodeId == scopeKey }
             if (row?.ledger != null) {
-                container.addView(Button(this).apply {
+                container.addView(Button(ctx).apply {
                     text = getString(R.string.stremio_delete_episode_button)
                     setTextColor(0xFFB00020.toInt())
                     setOnClickListener {
@@ -256,20 +260,15 @@ class StremioEpisodesActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    /**
-     * Stage 3 Step 1 + Step 2 on-device spike runner (S0-D audio track probe + S3.1 native
-     * frame/audio slice). Resolves a playable RD URL under the phone's IP, probes tracks,
-     * slices a real mid-episode cue, logs structured metrics, and shows frame + audio playback
-     * + track picker so correctness is verified audibly and visually on device.
-     */
     private fun runMediaProbeAndSlice(videoId: String) {
+        val ctx = context ?: return
         if (probing) {
-            Toast.makeText(this, "media probe busy — wait a moment", Toast.LENGTH_SHORT).show()
+            Toast.makeText(ctx, "media probe busy — wait a moment", Toast.LENGTH_SHORT).show()
             return
         }
         probing = true
-        binding.statusLine.text = "Stage 3 probe & slice: resolving stream for $videoId…"
-        val appCtx = applicationContext
+        _binding?.statusLine?.text = "Stage 3 probe & slice: resolving stream for $videoId…"
+        val appCtx = ctx.applicationContext
         AppIo.media.execute {
             val result = runCatching {
                 val repo = MiningRepository(appCtx)
@@ -279,13 +278,12 @@ class StremioEpisodesActivity : AppCompatActivity() {
                     val docId = ledger?.docId ?: -1L
                     val (storedHash, storedIdx) = if (docId > 0L) repo.loadStremioDocIdentity(docId) else (null to null)
 
-                    // Pick a real mid-episode dialogue cue if mined, else a 2-minute probe window.
                     val cues = if (docId > 0L) repo.loadStremioCues(docId) else emptyList()
                     val cue = cues.drop(cues.size / 4).firstOrNull { it.endMs - it.startMs in 800L..6000L }
                         ?: cues.firstOrNull()
                         ?: SubtitleCue(120_000L, 123_000L, "(unmined episode — 02:00 test window)")
 
-                    val ctx = VideoCueContext(
+                    val videoCtx = VideoCueContext(
                         docId = docId,
                         videoId = videoId,
                         baseId = baseId,
@@ -298,14 +296,12 @@ class StremioEpisodesActivity : AppCompatActivity() {
                         context = appCtx,
                         repo = repo,
                         prefs = StremioPrefs(appCtx),
-                        ctx = ctx,
+                        ctx = videoCtx,
                         settings = settings,
                         forceRefresh = true,
                         onStatus = { status ->
-                            runOnUiThread {
-                                if (!isFinishing && !isDestroyed) {
-                                    binding.statusLine.text = "Stage 3: $status"
-                                }
+                            activity?.runOnUiThread {
+                                if (isAdded) _binding?.statusLine?.text = "Stage 3: $status"
                             }
                         },
                     )
@@ -317,13 +313,15 @@ class StremioEpisodesActivity : AppCompatActivity() {
                     repo.close()
                 }
             }
-            runOnUiThread {
+            activity?.runOnUiThread {
                 probing = false
-                if (isFinishing || isDestroyed) return@runOnUiThread
+                val uiCtx = context ?: return@runOnUiThread
+                val b = _binding ?: return@runOnUiThread
+                if (!isAdded) return@runOnUiThread
                 result.fold(
                     onSuccess = { (meta, slice, settings) ->
                         val (resolved, probe, cue) = meta
-                        binding.statusLine.text = String.format(
+                        b.statusLine.text = String.format(
                             Locale.US,
                             "Media3 OK: total=%dms (demux=%d, frame=%d, audio=%d), %.2f MB pulled",
                             slice.totalMs, slice.demuxMs, slice.frameMs, slice.audioMs,
@@ -333,8 +331,8 @@ class StremioEpisodesActivity : AppCompatActivity() {
                     },
                     onFailure = { e ->
                         Log.w("Stage3Spike", "failed for $videoId: ${e.message}", e)
-                        binding.statusLine.text = "Stage 3 failed: ${e.message?.take(120)}"
-                        AlertDialog.Builder(this)
+                        b.statusLine.text = "Stage 3 failed: ${e.message?.take(120)}"
+                        AlertDialog.Builder(uiCtx)
                             .setTitle("Probe / Slice Failed")
                             .setMessage("${e.javaClass.simpleName}: ${e.message}")
                             .setPositiveButton("OK", null)
@@ -353,14 +351,15 @@ class StremioEpisodesActivity : AppCompatActivity() {
         slice: Media3SliceEngine.SliceOutcome,
         settings: StremioSettingsRow,
     ) {
+        val ctx = context ?: return
         var player: MediaPlayer? = null
-        val root = LinearLayout(this).apply {
+        val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(24, 16, 24, 16)
         }
         val bmp = BitmapFactory.decodeFile(slice.imageFile.absolutePath)
         if (bmp != null) {
-            root.addView(ImageView(this).apply {
+            root.addView(ImageView(ctx).apply {
                 setImageBitmap(bmp)
                 adjustViewBounds = true
                 layoutParams = LinearLayout.LayoutParams(
@@ -369,12 +368,12 @@ class StremioEpisodesActivity : AppCompatActivity() {
                 )
             })
         }
-        root.addView(TextView(this).apply {
+        root.addView(TextView(ctx).apply {
             text = cue.text
             textSize = 16f
             setPadding(0, 12, 0, 8)
         })
-        val playBtn = Button(this).apply {
+        val playBtn = Button(ctx).apply {
             text = "▶ Play audio (${slice.audioBytes / 1024} KB · ${slice.audioMode})"
             setOnClickListener {
                 runCatching {
@@ -385,7 +384,7 @@ class StremioEpisodesActivity : AppCompatActivity() {
                         start()
                     }
                 }.onFailure { err ->
-                    Toast.makeText(this@StremioEpisodesActivity, "Play failed: ${err.message}", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(ctx, "Play failed: ${err.message}", Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -407,23 +406,22 @@ class StremioEpisodesActivity : AppCompatActivity() {
             slice.audioMs, slice.audioBytes / 1024, slice.window.startMs, slice.window.endMs,
             slice.totalMs,
         )
-        root.addView(TextView(this).apply {
+        root.addView(TextView(ctx).apply {
             text = metricsText
             textSize = 12f
             setPadding(0, 10, 0, 10)
         })
 
-        // Audio track picker (0-based audio ordinal; Save & Re-slice persists and re-cuts immediately).
-        root.addView(TextView(this).apply {
+        root.addView(TextView(ctx).apply {
             text = "Audio track (currently sliced: ${slice.selectedTrack.displayLabel()}):"
             textSize = 12f
             setPadding(0, 4, 0, 4)
         })
-        val radioGroup = RadioGroup(this)
+        val radioGroup = RadioGroup(ctx)
         val trackByButtonId = HashMap<Int, Int?>()
         val autoId = View.generateViewId()
         trackByButtonId[autoId] = null
-        radioGroup.addView(RadioButton(this).apply {
+        radioGroup.addView(RadioButton(ctx).apply {
             id = autoId
             text = "Auto (match ${settings.subtitleLang})"
             textSize = 12f
@@ -432,7 +430,7 @@ class StremioEpisodesActivity : AppCompatActivity() {
         for (t in probe.audioTracks) {
             val rbId = View.generateViewId()
             trackByButtonId[rbId] = t.trackIndex
-            radioGroup.addView(RadioButton(this).apply {
+            radioGroup.addView(RadioButton(ctx).apply {
                 id = rbId
                 text = t.displayLabel()
                 textSize = 12f
@@ -444,9 +442,9 @@ class StremioEpisodesActivity : AppCompatActivity() {
         radioGroup.check(initialCheckedId)
         root.addView(radioGroup)
 
-        val dialog = AlertDialog.Builder(this)
+        val dialog = AlertDialog.Builder(ctx)
             .setTitle("Stage 3 Slice · $videoId")
-            .setView(ScrollView(this).apply { addView(root) })
+            .setView(ScrollView(ctx).apply { addView(root) })
             .setPositiveButton("Save & Re-slice") { _, _ ->
                 val chosenTrack: Int? = trackByButtonId[radioGroup.checkedRadioButtonId]
                 miningRepository.saveStremioSettings(
@@ -454,7 +452,7 @@ class StremioEpisodesActivity : AppCompatActivity() {
                     System.currentTimeMillis(),
                 )
                 val label = chosenTrack?.let { "#$it" } ?: "auto"
-                Toast.makeText(this, "saved audio track $label — re-slicing…", Toast.LENGTH_SHORT).show()
+                Toast.makeText(ctx, "saved audio track $label — re-slicing…", Toast.LENGTH_SHORT).show()
                 runMediaProbeAndSlice(videoId)
             }
             .setNegativeButton("Close", null)
@@ -468,9 +466,10 @@ class StremioEpisodesActivity : AppCompatActivity() {
     }
 
     private fun extractSelected() {
+        val ctx = context ?: return
         val selectedRows = rows.filter { it.selected }
         if (selectedRows.isEmpty()) {
-            Toast.makeText(this, "nothing selected", Toast.LENGTH_SHORT).show()
+            Toast.makeText(ctx, "nothing selected", Toast.LENGTH_SHORT).show()
             return
         }
         val payloads = selectedRows.map { row ->
@@ -487,35 +486,29 @@ class StremioEpisodesActivity : AppCompatActivity() {
         }
         for (row in selectedRows) row.selected = false
         adapter.notifyDataSetChanged()
-        val added = MiningJobQueue.enqueueStremioEpisodes(this, payloads)
+        val added = MiningJobQueue.enqueueStremioEpisodes(ctx, payloads)
         if (added > 0) {
-            Toast.makeText(
-                this,
-                getString(R.string.mining_queue_enqueued_toast, added),
-                Toast.LENGTH_SHORT,
-            ).show()
+            Toast.makeText(ctx, getString(R.string.mining_queue_enqueued_toast, added), Toast.LENGTH_SHORT).show()
         } else {
-            Toast.makeText(
-                this,
-                getString(R.string.mining_queue_already_queued_toast),
-                Toast.LENGTH_SHORT,
-            ).show()
+            Toast.makeText(ctx, getString(R.string.mining_queue_already_queued_toast), Toast.LENGTH_SHORT).show()
         }
     }
 
     private fun confirmDeleteSelected() {
+        val ctx = context ?: return
         if (deleting) return
         val targets = rows.filter { it.selected }.map { it.episode }
         if (targets.isEmpty()) {
-            Toast.makeText(this, "nothing selected", Toast.LENGTH_SHORT).show()
+            Toast.makeText(ctx, "nothing selected", Toast.LENGTH_SHORT).show()
             return
         }
         confirmDeleteEpisodes(targets)
     }
 
     private fun confirmDeleteEpisodes(targets: List<MetaEpisode>) {
+        val ctx = context ?: return
         if (deleting || targets.isEmpty()) return
-        AlertDialog.Builder(this)
+        AlertDialog.Builder(ctx)
             .setTitle(R.string.stremio_delete_confirm_title)
             .setMessage(getString(R.string.stremio_delete_confirm_message, targets.size))
             .setNegativeButton(R.string.word_editor_cancel, null)
@@ -526,9 +519,9 @@ class StremioEpisodesActivity : AppCompatActivity() {
     }
 
     private fun deleteEpisodes(targets: List<MetaEpisode>) {
+        val appCtx = context?.applicationContext ?: return
         if (deleting) return
         deleting = true
-        val appCtx = applicationContext
         AppIo.pipeline.execute {
             val repo = MiningPipelineHolder.repositoryOf(appCtx)
             var totalOccs = 0
@@ -542,17 +535,19 @@ class StremioEpisodesActivity : AppCompatActivity() {
                     clearedCount++
                 }
             }
-            runOnUiThread {
+            activity?.runOnUiThread {
                 deleting = false
-                if (isFinishing || isDestroyed) return@runOnUiThread
+                val uiCtx = context ?: return@runOnUiThread
+                val b = _binding ?: return@runOnUiThread
+                if (!isAdded) return@runOnUiThread
                 val msg = getString(
                     R.string.stremio_delete_done,
                     clearedCount,
                     totalOccs,
                     totalClips,
                 )
-                binding.statusLine.text = msg
-                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                b.statusLine.text = msg
+                Toast.makeText(uiCtx, msg, Toast.LENGTH_SHORT).show()
                 refreshLedgerOnly()
             }
         }
@@ -600,19 +595,13 @@ class StremioEpisodesActivity : AppCompatActivity() {
                     getString(R.string.mining_queue_status_queued)
                 ledger?.status == StremioLedgerStatus.FETCHING ||
                     ledger?.status == StremioLedgerStatus.PARSING -> "in progress…"
-                // unwatched carries NO label (user ruling 2026-11-26); the row stays
-                // queueable regardless - hint was never a gate
                 ledger == null -> if (row.watchedHint) "watched" else ""
                 else -> ledger.status
             }
             holder.itemView.setOnClickListener {
-                // D1a (user ruling 2026-11-28): CheckBox toggles selection independently;
-                // tapping a mined row opens its chronological transcript view, while
-                // unmined rows still toggle selection on row tap.
                 if (minedDocId != null) {
-                    startActivity(
-                        StremioEpisodeTranscriptActivity.newIntent(
-                            context = this@StremioEpisodesActivity,
+                    navigator?.push(
+                        StremioEpisodeTranscriptFragment.newInstance(
                             videoId = ep.episodeId,
                             baseId = baseId,
                             docId = minedDocId,
@@ -629,6 +618,24 @@ class StremioEpisodesActivity : AppCompatActivity() {
             holder.itemView.setOnLongClickListener {
                 showSettings(scopeKey = ep.episodeId)
                 true
+            }
+        }
+    }
+
+    companion object {
+        private const val ARG_BASE_ID = "arg_base_id"
+        private const val ARG_TYPE = "arg_type"
+        private const val ARG_NAME = "arg_name"
+
+        fun newInstance(
+            baseId: String,
+            mediaType: String,
+            showName: String,
+        ): StremioEpisodesFragment = StremioEpisodesFragment().apply {
+            arguments = Bundle().apply {
+                putString(ARG_BASE_ID, baseId)
+                putString(ARG_TYPE, mediaType)
+                putString(ARG_NAME, showName)
             }
         }
     }

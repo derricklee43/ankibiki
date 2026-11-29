@@ -32,7 +32,7 @@ class AppIoLifecycleTest {
         val finished = CountDownLatch(1)
         val runs = AtomicInteger(0)
 
-        val scenario = ActivityScenario.launch(PhotoLibraryActivity::class.java)
+        val scenario = ActivityScenario.launch(MainActivity::class.java)
         AppIo.io.execute {
             started.countDown()
             Thread.sleep(1_200)          // stay in-flight across the destroy

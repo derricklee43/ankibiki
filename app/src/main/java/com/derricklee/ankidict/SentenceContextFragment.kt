@@ -1,7 +1,5 @@
 package com.derricklee.ankidict
 
-import android.content.Context
-import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
@@ -12,7 +10,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.Toast
-import androidx.appcompat.app.AppCompatActivity
+import androidx.fragment.app.Fragment
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.derricklee.ankidict.databinding.ActivitySentenceContextBinding
@@ -20,14 +18,15 @@ import com.derricklee.ankidict.databinding.ItemSentenceContextRowBinding
 import com.google.android.material.button.MaterialButton
 
 /**
- * Phase 2 surrounding-lines context view (docs/episode-transcript-view-design.md, D4a):
- * displays a focused chronological window (±5 lines, expandable earlier/later) around an
- * anchor sentence from a mined episode, with duplicate-occurrence switching and a deep-link
- * into the full [StremioEpisodeTranscriptActivity].
+ * Surrounding-lines dialog context Fragment hosted inside a [TabHostFragment] back stack.
+ * Clicking the active anchor line pops back to the underlying [SentenceDetailFragment];
+ * clicking any neighbor line pushes a new [SentenceDetailFragment].
  */
-class SentenceContextActivity : AppCompatActivity() {
+class SentenceContextFragment : Fragment() {
 
-    private lateinit var binding: ActivitySentenceContextBinding
+    private var _binding: ActivitySentenceContextBinding? = null
+    private val binding get() = _binding!!
+
     private lateinit var miningRepository: MiningRepository
     private lateinit var adapter: ContextAdapter
     private lateinit var audioPlayer: EpisodeAudioPlayer
@@ -49,38 +48,35 @@ class SentenceContextActivity : AppCompatActivity() {
     private var currentSlice: ContextWindowSlice? = null
     private var hasInitialScroll: Boolean = false
 
+    private val navigator: AppNavigator? get() = activity as? AppNavigator
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        binding = ActivitySentenceContextBinding.inflate(layoutInflater)
-        setContentView(binding.root)
-
-        mediaId = intent.getLongExtra(EXTRA_MEDIA_ID, -1L)
-        docId = intent.getLongExtra(EXTRA_DOC_ID, -1L)
-        videoId = intent.getStringExtra(EXTRA_VIDEO_ID).orEmpty()
-        baseId = intent.getStringExtra(EXTRA_BASE_ID).orEmpty()
-        sentence = intent.getStringExtra(EXTRA_SENTENCE).orEmpty()
-        initialCueId = intent.getLongExtra(EXTRA_CUE_ID, -1L)
-        languageTag = intent.getStringExtra(EXTRA_LANGUAGE_TAG)
+        val args = arguments
+        mediaId = args?.getLong(ARG_MEDIA_ID, -1L) ?: -1L
+        docId = args?.getLong(ARG_DOC_ID, -1L) ?: -1L
+        videoId = args?.getString(ARG_VIDEO_ID).orEmpty()
+        baseId = args?.getString(ARG_BASE_ID).orEmpty()
+        sentence = args?.getString(ARG_SENTENCE).orEmpty()
+        initialCueId = args?.getLong(ARG_CUE_ID, -1L) ?: -1L
+        languageTag = args?.getString(ARG_LANGUAGE_TAG)
             ?.let { runCatching { LanguageTag.valueOf(it) }.getOrNull() }
             ?: LanguageTag.JAPANESE
-        provenanceLabel = intent.getStringExtra(EXTRA_PROVENANCE_LABEL).orEmpty()
+        provenanceLabel = args?.getString(ARG_PROVENANCE_LABEL).orEmpty()
 
-        binding.contextSubtitleText.text = provenanceLabel
-        binding.contextSubtitleText.visibility =
-            if (provenanceLabel.isNotBlank()) View.VISIBLE else View.GONE
-
-        miningRepository = MiningRepository(this)
+        miningRepository = MiningRepository(requireContext())
         audioPlayer = EpisodeAudioPlayer(
             onStateChanged = { playingId ->
-                runOnUiThread {
-                    if (!isFinishing && !isDestroyed) adapter.setPlayingCueId(playingId)
+                activity?.runOnUiThread {
+                    if (isAdded && _binding != null) adapter.setPlayingCueId(playingId)
                 }
             },
             onError = { err ->
-                runOnUiThread {
-                    if (!isFinishing && !isDestroyed) {
+                activity?.runOnUiThread {
+                    val ctx = context ?: return@runOnUiThread
+                    if (isAdded && _binding != null) {
                         Toast.makeText(
-                            this,
+                            ctx,
                             getString(R.string.video_slice_failed, err.message ?: "?"),
                             Toast.LENGTH_SHORT,
                         ).show()
@@ -88,14 +84,32 @@ class SentenceContextActivity : AppCompatActivity() {
                 }
             },
         )
+    }
+
+    override fun onCreateView(
+        inflater: LayoutInflater,
+        container: ViewGroup?,
+        savedInstanceState: Bundle?,
+    ): View {
+        _binding = ActivitySentenceContextBinding.inflate(inflater, container, false)
+        return binding.root
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+
+        binding.contextSubtitleText.text = provenanceLabel
+        binding.contextSubtitleText.visibility =
+            if (provenanceLabel.isNotBlank()) View.VISIBLE else View.GONE
+
         adapter = ContextAdapter(
             onLoadBefore = { expandBefore() },
             onLoadAfter = { expandAfter() },
+            onAnchorClick = { navigator?.pop() },
             onNeighborClick = { line ->
                 val current = bundle ?: return@ContextAdapter
-                startActivity(
-                    SentenceDetailActivity.newIntent(
-                        context = this,
+                navigator?.push(
+                    SentenceDetailFragment.newInstance(
                         photoId = -1L,
                         sentence = line.text,
                         languageTag = current.languageTag,
@@ -109,10 +123,10 @@ class SentenceContextActivity : AppCompatActivity() {
                 audioPlayer.toggle(line.cueId, path)
             },
         )
-        binding.contextRecyclerView.layoutManager = LinearLayoutManager(this)
+        binding.contextRecyclerView.layoutManager = LinearLayoutManager(requireContext())
         binding.contextRecyclerView.adapter = adapter
 
-        binding.backButton.setOnClickListener { finish() }
+        binding.backButton.setOnClickListener { navigator?.pop() }
         binding.openFullEpisodeButton.setOnClickListener { openFullEpisodeTranscript() }
         binding.prevMatchButton.setOnClickListener { stepDuplicateMatch(-1) }
         binding.nextMatchButton.setOnClickListener { stepDuplicateMatch(+1) }
@@ -123,19 +137,30 @@ class SentenceContextActivity : AppCompatActivity() {
         loadContext()
     }
 
+    override fun onPause() {
+        if (::audioPlayer.isInitialized) audioPlayer.stop()
+        super.onPause()
+    }
+
     override fun onStop() {
-        audioPlayer.stop()
+        if (::audioPlayer.isInitialized) audioPlayer.stop()
         super.onStop()
     }
 
+    override fun onDestroyView() {
+        if (::audioPlayer.isInitialized) audioPlayer.stop(notify = false)
+        _binding = null
+        super.onDestroyView()
+    }
+
     override fun onDestroy() {
-        audioPlayer.stop(notify = false)
-        miningRepository.close()
+        if (::audioPlayer.isInitialized) audioPlayer.stop(notify = false)
+        if (::miningRepository.isInitialized) miningRepository.close()
         super.onDestroy()
     }
 
     private fun loadContext() {
-        val appCtx = applicationContext
+        val appCtx = context?.applicationContext ?: return
         AppIo.io.execute {
             val loaded = miningRepository.loadEpisodeTranscript(
                 videoId = videoId,
@@ -145,21 +170,22 @@ class SentenceContextActivity : AppCompatActivity() {
             )
             val effectiveMediaId = loaded?.mediaId ?: mediaId
             val prov = runCatching { miningRepository.getSentenceProvenance(effectiveMediaId) }.getOrNull()
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
+            activity?.runOnUiThread {
+                val b = _binding ?: return@runOnUiThread
+                if (!isAdded) return@runOnUiThread
                 bundle = loaded
                 provenance = prov
                 if (provenanceLabel.isBlank() && prov != null) {
                     val label = VideoSourceLabel.display(prov.seriesName, prov.episodeLabel, prov.episodeTitle)
                     if (!label.isNullOrBlank()) {
                         provenanceLabel = label
-                        binding.contextSubtitleText.text = label
-                        binding.contextSubtitleText.visibility = View.VISIBLE
+                        b.contextSubtitleText.text = label
+                        b.contextSubtitleText.visibility = View.VISIBLE
                     }
                 }
                 if (loaded == null || loaded.lines.isEmpty()) {
-                    binding.emptyContextText.visibility = View.VISIBLE
-                    binding.openFullEpisodeButton.isEnabled = false
+                    b.emptyContextText.visibility = View.VISIBLE
+                    b.openFullEpisodeButton.isEnabled = false
                     return@runOnUiThread
                 }
                 val isFirstLoad = anchorIndex !in loaded.lines.indices
@@ -167,16 +193,17 @@ class SentenceContextActivity : AppCompatActivity() {
                     anchorIndex = EpisodeTranscript.resolveAnchorIndex(loaded.lines, initialCueId, sentence)
                 }
                 if (anchorIndex < 0) {
-                    binding.emptyContextText.visibility = View.VISIBLE
+                    b.emptyContextText.visibility = View.VISIBLE
                     return@runOnUiThread
                 }
-                binding.emptyContextText.visibility = View.GONE
+                b.emptyContextText.visibility = View.GONE
                 renderWindow(scrollToAnchor = isFirstLoad)
             }
         }
     }
 
     private fun renderWindow(scrollToAnchor: Boolean) {
+        val b = _binding ?: return
         val current = bundle ?: return
         val slice = EpisodeTranscript.sliceContextWindow(
             lines = current.lines,
@@ -192,32 +219,34 @@ class SentenceContextActivity : AppCompatActivity() {
         if (scrollToAnchor || !hasInitialScroll) {
             hasInitialScroll = true
             val anchorAdapterPos = slice.anchorIndexInWindow + if (slice.hasMoreBefore) 1 else 0
-            binding.contextRecyclerView.post {
-                val lm = binding.contextRecyclerView.layoutManager as? LinearLayoutManager ?: return@post
+            b.contextRecyclerView.post {
+                val curBinding = _binding ?: return@post
+                val lm = curBinding.contextRecyclerView.layoutManager as? LinearLayoutManager ?: return@post
                 lm.scrollToPositionWithOffset(
                     anchorAdapterPos,
-                    (binding.contextRecyclerView.height / 3).coerceAtLeast(120),
+                    (curBinding.contextRecyclerView.height / 3).coerceAtLeast(120),
                 )
             }
         }
     }
 
     private fun renderDuplicateMatchBar(slice: ContextWindowSlice) {
+        val b = _binding ?: return
         val matches = slice.matchingCueIndices
         if (matches.size <= 1) {
-            binding.duplicateMatchBar.visibility = View.GONE
+            b.duplicateMatchBar.visibility = View.GONE
             return
         }
-        binding.duplicateMatchBar.visibility = View.VISIBLE
+        b.duplicateMatchBar.visibility = View.VISIBLE
         val anchorLine = slice.lines[slice.anchorIndexInWindow]
-        binding.duplicateMatchText.text = getString(
+        b.duplicateMatchText.text = getString(
             R.string.sentence_context_match_indicator,
             slice.activeMatchOrdinal + 1,
             matches.size,
             EpisodeTranscript.formatTimestamp(anchorLine.startMs),
         )
-        binding.prevMatchButton.isEnabled = slice.activeMatchOrdinal > 0
-        binding.nextMatchButton.isEnabled = slice.activeMatchOrdinal < matches.size - 1
+        b.prevMatchButton.isEnabled = slice.activeMatchOrdinal > 0
+        b.nextMatchButton.isEnabled = slice.activeMatchOrdinal < matches.size - 1
     }
 
     private fun stepDuplicateMatch(delta: Int) {
@@ -233,8 +262,9 @@ class SentenceContextActivity : AppCompatActivity() {
     }
 
     private fun expandBefore() {
+        val b = _binding ?: return
         val prevSlice = currentSlice ?: return
-        val lm = binding.contextRecyclerView.layoutManager as? LinearLayoutManager
+        val lm = b.contextRecyclerView.layoutManager as? LinearLayoutManager
         val firstVisiblePos = lm?.findFirstVisibleItemPosition() ?: RecyclerView.NO_POSITION
         val firstVisibleTop = lm?.findViewByPosition(firstVisiblePos)?.top ?: 0
 
@@ -251,7 +281,6 @@ class SentenceContextActivity : AppCompatActivity() {
         adapter.submit(nextSlice, current.languageTag)
         renderDuplicateMatchBar(nextSlice)
 
-        // Keep the user's current line anchored in place as earlier lines are prepended above it.
         if (lm != null && firstVisiblePos != RecyclerView.NO_POSITION) {
             val prependedLines = prevSlice.windowStartIndex - nextSlice.windowStartIndex
             val headerDelta = (if (nextSlice.hasMoreBefore) 1 else 0) - (if (prevSlice.hasMoreBefore) 1 else 0)
@@ -271,9 +300,8 @@ class SentenceContextActivity : AppCompatActivity() {
         val epRef = AddonResources.regexEpisodeRef(videoId)
         val showName = provenance?.seriesName.orEmpty()
         val epTitle = provenance?.episodeTitle.orEmpty()
-        startActivity(
-            StremioEpisodeTranscriptActivity.newIntent(
-                context = this,
+        navigator?.push(
+            StremioEpisodeTranscriptFragment.newInstance(
                 videoId = videoId,
                 baseId = baseId,
                 docId = current.docId,
@@ -289,6 +317,7 @@ class SentenceContextActivity : AppCompatActivity() {
     private class ContextAdapter(
         private val onLoadBefore: () -> Unit,
         private val onLoadAfter: () -> Unit,
+        private val onAnchorClick: () -> Unit,
         private val onNeighborClick: (EpisodeTranscriptLine) -> Unit,
         private val onPlayClick: (EpisodeTranscriptLine) -> Unit,
     ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
@@ -370,7 +399,7 @@ class SentenceContextActivity : AppCompatActivity() {
                     val lineIdx = position - if (s.hasMoreBefore) 1 else 0
                     val line = s.lines[lineIdx]
                     val isAnchor = lineIdx == s.anchorIndexInWindow
-                    holder.bind(line, isAnchor, playingCueId == line.cueId, languageTag, onNeighborClick, onPlayClick)
+                    holder.bind(line, isAnchor, playingCueId == line.cueId, languageTag, onAnchorClick, onNeighborClick, onPlayClick)
                 }
             }
         }
@@ -386,6 +415,7 @@ class SentenceContextActivity : AppCompatActivity() {
                 isAnchor: Boolean,
                 isPlaying: Boolean,
                 languageTag: LanguageTag,
+                onAnchorClick: () -> Unit,
                 onNeighborClick: (EpisodeTranscriptLine) -> Unit,
                 onPlayClick: (EpisodeTranscriptLine) -> Unit,
             ) {
@@ -407,8 +437,8 @@ class SentenceContextActivity : AppCompatActivity() {
                         Color.argb(40, 25, 118, 210)
                     }
                     binding.root.setBackgroundColor(bgColor)
-                    binding.root.setOnClickListener(null)
-                    binding.root.isClickable = false
+                    binding.root.isClickable = true
+                    binding.root.setOnClickListener { onAnchorClick() }
                 } else {
                     val tv = TypedValue()
                     if (ctx.theme.resolveAttribute(android.R.attr.selectableItemBackground, tv, true)) {
@@ -442,17 +472,16 @@ class SentenceContextActivity : AppCompatActivity() {
         private const val INITIAL_WINDOW_RADIUS = 5
         private const val WINDOW_STEP = 5
 
-        private const val EXTRA_MEDIA_ID = "extra_media_id"
-        private const val EXTRA_DOC_ID = "extra_doc_id"
-        private const val EXTRA_VIDEO_ID = "extra_video_id"
-        private const val EXTRA_BASE_ID = "extra_base_id"
-        private const val EXTRA_SENTENCE = "extra_sentence"
-        private const val EXTRA_LANGUAGE_TAG = "extra_language_tag"
-        private const val EXTRA_CUE_ID = "extra_cue_id"
-        private const val EXTRA_PROVENANCE_LABEL = "extra_provenance_label"
+        private const val ARG_MEDIA_ID = "arg_media_id"
+        private const val ARG_DOC_ID = "arg_doc_id"
+        private const val ARG_VIDEO_ID = "arg_video_id"
+        private const val ARG_BASE_ID = "arg_base_id"
+        private const val ARG_SENTENCE = "arg_sentence"
+        private const val ARG_LANGUAGE_TAG = "arg_language_tag"
+        private const val ARG_CUE_ID = "arg_cue_id"
+        private const val ARG_PROVENANCE_LABEL = "arg_provenance_label"
 
-        fun newIntent(
-            context: Context,
+        fun newInstance(
             mediaId: Long,
             docId: Long,
             videoId: String,
@@ -461,15 +490,17 @@ class SentenceContextActivity : AppCompatActivity() {
             languageTag: LanguageTag,
             cueId: Long = -1L,
             provenanceLabel: String = "",
-        ): Intent = Intent(context, SentenceContextActivity::class.java).apply {
-            putExtra(EXTRA_MEDIA_ID, mediaId)
-            putExtra(EXTRA_DOC_ID, docId)
-            putExtra(EXTRA_VIDEO_ID, videoId)
-            putExtra(EXTRA_BASE_ID, baseId)
-            putExtra(EXTRA_SENTENCE, sentence)
-            putExtra(EXTRA_LANGUAGE_TAG, languageTag.name)
-            putExtra(EXTRA_CUE_ID, cueId)
-            putExtra(EXTRA_PROVENANCE_LABEL, provenanceLabel)
+        ): SentenceContextFragment = SentenceContextFragment().apply {
+            arguments = Bundle().apply {
+                putLong(ARG_MEDIA_ID, mediaId)
+                putLong(ARG_DOC_ID, docId)
+                putString(ARG_VIDEO_ID, videoId)
+                putString(ARG_BASE_ID, baseId)
+                putString(ARG_SENTENCE, sentence)
+                putString(ARG_LANGUAGE_TAG, languageTag.name)
+                putLong(ARG_CUE_ID, cueId)
+                putString(ARG_PROVENANCE_LABEL, provenanceLabel)
+            }
         }
     }
 }

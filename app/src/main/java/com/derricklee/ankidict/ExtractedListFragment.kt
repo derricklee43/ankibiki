@@ -1,22 +1,29 @@
 package com.derricklee.ankidict
 
-import android.content.Context
-import android.content.Intent
 import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.LayoutInflater
 import android.view.View
+import android.view.ViewGroup
 import androidx.activity.OnBackPressedCallback
-import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AlertDialog
+import androidx.fragment.app.Fragment
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.derricklee.ankidict.databinding.ActivityExtractedListBinding
 import com.google.android.material.chip.Chip
 import com.google.android.material.tabs.TabLayout
 
-class ExtractedListActivity : AppCompatActivity() {
+/**
+ * Occurrence inbox / grammar definitions Fragment hosted inside a [TabHostFragment] back stack.
+ */
+class ExtractedListFragment : Fragment(), MiningQueueObserver {
 
-    /** Occurrences = the review inbox (one row per sentence hit). Words = gojūon-sorted definitions. */
     private enum class ListTab { OCCURRENCES, WORDS }
 
-    private lateinit var binding: ActivityExtractedListBinding
+    private var _binding: ActivityExtractedListBinding? = null
+    private val binding get() = _binding!!
+
     private lateinit var miningRepository: MiningRepository
     private lateinit var adapter: ExtractedOccurrenceAdapter
     private lateinit var wordAdapter: WordDefinitionAdapter
@@ -36,8 +43,6 @@ class ExtractedListActivity : AppCompatActivity() {
         }
     }
 
-    // Tri-state togglable sort directions (DESC -> ASC -> OFF)
-    // Default: sort by descending date first; frequency/count disabled by default.
     private var countSortDir: SortDirection = SortDirection.OFF
     private var dateSortDir: SortDirection = SortDirection.DESC
     private var rankSortDir: SortDirection = SortDirection.OFF
@@ -47,17 +52,33 @@ class ExtractedListActivity : AppCompatActivity() {
         SortField.CORPUS_RANK,
     )
 
+    private var lastRows: List<ExtractedOccurrenceRow> = emptyList()
+    private var lastWordRows: List<WordDefinitionRow> = emptyList()
+
+    private val navigator: AppNavigator? get() = activity as? AppNavigator
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        binding = ActivityExtractedListBinding.inflate(layoutInflater)
-        setContentView(binding.root)
-
-        itemType = intent.getStringExtra(EXTRA_ITEM_TYPE)
+        itemType = arguments?.getString(ARG_ITEM_TYPE)
             ?.let { runCatching { ItemType.valueOf(it) }.getOrNull() }
             ?: ItemType.WORD
-        languageTag = intent.getStringExtra(EXTRA_LANGUAGE_TAG)
+        languageTag = arguments?.getString(ARG_LANGUAGE_TAG)
             ?.let { runCatching { LanguageTag.valueOf(it) }.getOrNull() }
             ?: LanguageTag.JAPANESE
+        miningRepository = MiningRepository(requireContext())
+    }
+
+    override fun onCreateView(
+        inflater: LayoutInflater,
+        container: ViewGroup?,
+        savedInstanceState: Bundle?,
+    ): View {
+        _binding = ActivityExtractedListBinding.inflate(inflater, container, false)
+        return binding.root
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
 
         binding.listTitleText.text = when (itemType) {
             ItemType.WORD -> getString(R.string.extracted_words_title)
@@ -68,7 +89,6 @@ class ExtractedListActivity : AppCompatActivity() {
             ItemType.GRAMMAR -> getString(R.string.col_grammar)
         }
 
-        miningRepository = MiningRepository(this)
         adapter = ExtractedOccurrenceAdapter(
             onRowClick = { row ->
                 if (selectionState.isSelectionMode) {
@@ -76,9 +96,8 @@ class ExtractedListActivity : AppCompatActivity() {
                     updateSelectionUi()
                 } else if (row.sentence.isNotBlank()) {
                     val anchorPhotoId = if (row.mediaKind == "photo") row.photoId else -1L
-                    startActivity(
-                        SentenceDetailActivity.newIntent(
-                            context = this,
+                    navigator?.push(
+                        SentenceDetailFragment.newInstance(
                             photoId = anchorPhotoId,
                             sentence = row.sentence,
                             languageTag = row.languageTag,
@@ -89,9 +108,8 @@ class ExtractedListActivity : AppCompatActivity() {
                         ),
                     )
                 } else {
-                    startActivity(
-                        WordGrammarDetailActivity.newIntent(
-                            context = this,
+                    navigator?.push(
+                        WordGrammarDetailFragment.newInstance(
                             occurrenceId = row.occurrenceId,
                             languageTag = row.languageTag,
                             itemType = row.itemType,
@@ -115,9 +133,8 @@ class ExtractedListActivity : AppCompatActivity() {
             },
         )
         wordAdapter = WordDefinitionAdapter { row ->
-            startActivity(
-                WordGrammarDetailActivity.newIntent(
-                    context = this,
+            navigator?.push(
+                WordGrammarDetailFragment.newInstance(
                     occurrenceId = row.occurrenceId,
                     languageTag = row.languageTag,
                     itemType = row.itemType,
@@ -126,10 +143,10 @@ class ExtractedListActivity : AppCompatActivity() {
             )
         }
 
-        binding.occurrencesRecyclerView.layoutManager = LinearLayoutManager(this)
+        binding.occurrencesRecyclerView.layoutManager = LinearLayoutManager(requireContext())
         binding.occurrencesRecyclerView.adapter = adapter
-        binding.backButton.setOnClickListener { finish() }
-        onBackPressedDispatcher.addCallback(this, selectionBackCallback)
+        binding.backButton.setOnClickListener { navigator?.pop() }
+        requireActivity().onBackPressedDispatcher.addCallback(viewLifecycleOwner, selectionBackCallback)
 
         setupSelectionControls()
         setupTabs()
@@ -139,9 +156,33 @@ class ExtractedListActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        updateSelectionUi()
         loadActiveTab()
-        // undo delivery (inbox/shelf): word actions from the detail screen finish() back here.
-        UndoUi.maybeShow(binding.root, miningRepository) { loadActiveTab() }
+        _binding?.let { b ->
+            UndoUi.maybeShow(b.root, miningRepository) { loadActiveTab() }
+        }
+    }
+
+    override fun onPause() {
+        navigator?.setBottomNavHiddenByScreen(false)
+        super.onPause()
+    }
+
+    override fun onDestroyView() {
+        navigator?.setBottomNavHiddenByScreen(false)
+        _binding = null
+        super.onDestroyView()
+    }
+
+    override fun onDestroy() {
+        if (::miningRepository.isInitialized) miningRepository.close()
+        super.onDestroy()
+    }
+
+    override fun onMiningQueueSnapshot(snapshot: MiningQueueSnapshot, jobJustFinished: Boolean) {
+        if (jobJustFinished && isResumed && _binding != null) {
+            loadActiveTab()
+        }
     }
 
     private fun setupTabs() {
@@ -150,8 +191,6 @@ class ExtractedListActivity : AppCompatActivity() {
         binding.listTabs.addTab(
             binding.listTabs.newTab().setText(getString(R.string.tab_occurrences)),
         )
-        // Word definitions (単語) and Folders (フォルダー) moved to the dedicated 辞書 bottom tab;
-        // grammar definitions stay here under 文法.
         if (itemType == ItemType.GRAMMAR) {
             visibleTabs.add(ListTab.WORDS)
             binding.listTabs.addTab(
@@ -173,8 +212,6 @@ class ExtractedListActivity : AppCompatActivity() {
             selectionState.exit()
         }
         currentTab = tab
-        // Chips (sort overrides + visibility partitions) are inbox triage tools; the Words
-        // tab pins gojūon order and ACTIVE+HIDDEN membership by spec (user 2026-11-13).
         val occVisibility = if (tab == ListTab.OCCURRENCES) View.VISIBLE else View.GONE
         binding.sortAndFilterScrollView.visibility = occVisibility
         binding.sourceFilterChipGroup.visibility = occVisibility
@@ -191,23 +228,22 @@ class ExtractedListActivity : AppCompatActivity() {
     }
 
     private fun loadActiveTab() {
+        if (_binding == null) return
         when (currentTab) {
             ListTab.OCCURRENCES -> loadOccurrences()
             ListTab.WORDS -> loadWords()
         }
     }
 
-    override fun onDestroy() {
-        super.onDestroy()
-    }
-
     private fun setupSortAndFilterChips() {
+        restoreSessionChipState()
         updateSortChipAppearance()
 
         binding.sortCountChip.setOnClickListener {
             countSortDir = cycleDirection(countSortDir, defaultFirst = SortDirection.DESC)
             promoteFieldPriority(SortField.OCCURRENCE_COUNT, countSortDir)
             updateSortChipAppearance()
+            persistSessionChipState()
             loadOccurrences()
         }
 
@@ -215,6 +251,7 @@ class ExtractedListActivity : AppCompatActivity() {
             dateSortDir = cycleDirection(dateSortDir, defaultFirst = SortDirection.DESC)
             promoteFieldPriority(SortField.DATE_ADDED, dateSortDir)
             updateSortChipAppearance()
+            persistSessionChipState()
             loadOccurrences()
         }
 
@@ -222,31 +259,69 @@ class ExtractedListActivity : AppCompatActivity() {
             rankSortDir = cycleDirection(rankSortDir, defaultFirst = SortDirection.ASC)
             promoteFieldPriority(SortField.CORPUS_RANK, rankSortDir)
             updateSortChipAppearance()
+            persistSessionChipState()
             loadOccurrences()
         }
 
-        binding.filterActiveChip.setOnCheckedChangeListener { _, _ -> loadOccurrences() }
-        binding.filterHiddenChip.setOnCheckedChangeListener { _, _ -> loadOccurrences() }
-        binding.filterArchiveChip.setOnCheckedChangeListener { _, _ -> loadOccurrences() }
-        binding.sourceFilterChipGroup.setOnCheckedStateChangeListener { _, _ -> loadOccurrences() }
+        binding.filterActiveChip.setOnCheckedChangeListener { _, _ ->
+            persistSessionChipState()
+            loadOccurrences()
+        }
+        binding.filterHiddenChip.setOnCheckedChangeListener { _, _ ->
+            persistSessionChipState()
+            loadOccurrences()
+        }
+        binding.filterArchiveChip.setOnCheckedChangeListener { _, _ ->
+            persistSessionChipState()
+            loadOccurrences()
+        }
+        binding.sourceFilterChipGroup.setOnCheckedStateChangeListener { _, _ ->
+            persistSessionChipState()
+            loadOccurrences()
+        }
 
-        // Word search (kanji / kana / romaji / pinyin): filters the already-loaded set in
-        // memory — the list is bounded and the matcher is cheap; no SQL re-query per keystroke.
-        binding.searchEditText.addTextChangedListener(object : android.text.TextWatcher {
+        binding.searchEditText.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-            override fun afterTextChanged(s: android.text.Editable?) = renderRows()
+            override fun afterTextChanged(s: Editable?) = renderRows()
         })
     }
 
-    /** Last rows fetched from the repository (unfiltered); search renders against these. */
-    private var lastRows: List<ExtractedOccurrenceRow> = emptyList()
+    private fun restoreSessionChipState() {
+        val saved = sessionChipStates[itemType to languageTag] ?: return
+        countSortDir = saved.countSortDir
+        dateSortDir = saved.dateSortDir
+        rankSortDir = saved.rankSortDir
+        sortPriorityOrder.clear()
+        sortPriorityOrder.addAll(saved.sortPriorityOrder)
+        binding.filterActiveChip.isChecked = saved.filterActive
+        binding.filterHiddenChip.isChecked = saved.filterHidden
+        binding.filterArchiveChip.isChecked = saved.filterArchive
+        val sourceChipId = when (saved.mediaKindFilter) {
+            MediaKindFilter.PHOTO -> R.id.filterSourcePhotoChip
+            MediaKindFilter.NON_PHOTO -> R.id.filterSourceVideoChip
+            MediaKindFilter.ALL -> R.id.filterSourceAllChip
+        }
+        binding.sourceFilterChipGroup.check(sourceChipId)
+    }
 
-    /** Same for the Words tab; repository order (gojūon) is preserved — search never re-ranks there. */
-    private var lastWordRows: List<WordDefinitionRow> = emptyList()
+    private fun persistSessionChipState() {
+        val b = _binding ?: return
+        sessionChipStates[itemType to languageTag] = SessionChipState(
+            countSortDir = countSortDir,
+            dateSortDir = dateSortDir,
+            rankSortDir = rankSortDir,
+            sortPriorityOrder = sortPriorityOrder.toList(),
+            filterActive = b.filterActiveChip.isChecked,
+            filterHidden = b.filterHiddenChip.isChecked,
+            filterArchive = b.filterArchiveChip.isChecked,
+            mediaKindFilter = buildCurrentMediaKindFilter(),
+        )
+    }
 
     private fun renderRows() {
-        val query = binding.searchEditText.text?.toString().orEmpty()
+        val b = _binding ?: return
+        val query = b.searchEditText.text?.toString().orEmpty()
         when (currentTab) {
             ListTab.OCCURRENCES -> {
                 val rows = if (query.isBlank()) {
@@ -254,12 +329,12 @@ class ExtractedListActivity : AppCompatActivity() {
                 } else {
                     lastRows.mapNotNull { row ->
                         ItemSearch.searchTier(row.expression, row.kana, query)?.let { tier -> row to tier }
-                    }.sortedBy { it.second } // exact matches first, typo-tolerant romaji below
+                    }.sortedBy { it.second }
                         .map { it.first }
                 }
                 displayedOccurrenceRows = rows
                 adapter.submitList(rows)
-                binding.emptyOccurrencesText.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
+                b.emptyOccurrencesText.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
                 updateSelectionUi()
             }
             ListTab.WORDS -> {
@@ -269,7 +344,7 @@ class ExtractedListActivity : AppCompatActivity() {
                     lastWordRows.filter { ItemSearch.matches(it.expression, it.kana, query) }
                 }
                 wordAdapter.submitList(rows)
-                binding.emptyOccurrencesText.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
+                b.emptyOccurrencesText.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
             }
         }
     }
@@ -291,9 +366,10 @@ class ExtractedListActivity : AppCompatActivity() {
     }
 
     private fun updateSortChipAppearance() {
-        styleSortChip(binding.sortCountChip, getString(R.string.sort_count), countSortDir)
-        styleSortChip(binding.sortDateChip, getString(R.string.sort_date), dateSortDir)
-        styleSortChip(binding.sortRankChip, getString(R.string.sort_rank), rankSortDir)
+        val b = _binding ?: return
+        styleSortChip(b.sortCountChip, getString(R.string.sort_count), countSortDir)
+        styleSortChip(b.sortDateChip, getString(R.string.sort_date), dateSortDir)
+        styleSortChip(b.sortRankChip, getString(R.string.sort_rank), rankSortDir)
     }
 
     private fun styleSortChip(chip: Chip, baseLabel: String, dir: SortDirection) {
@@ -306,18 +382,19 @@ class ExtractedListActivity : AppCompatActivity() {
     }
 
     private fun buildCurrentVisibilities(): Set<ItemVisibility> {
+        val b = _binding ?: return setOf(ItemVisibility.ACTIVE)
         val vis = mutableSetOf<ItemVisibility>()
-        if (binding.filterActiveChip.isChecked) vis.add(ItemVisibility.ACTIVE)
-        if (binding.filterHiddenChip.isChecked) vis.add(ItemVisibility.HIDDEN)
-        if (binding.filterArchiveChip.isChecked) vis.add(ItemVisibility.ARCHIVED)
+        if (b.filterActiveChip.isChecked) vis.add(ItemVisibility.ACTIVE)
+        if (b.filterHiddenChip.isChecked) vis.add(ItemVisibility.HIDDEN)
+        if (b.filterArchiveChip.isChecked) vis.add(ItemVisibility.ARCHIVED)
         if (vis.isEmpty()) {
             vis.add(ItemVisibility.ACTIVE)
         }
         return vis
     }
 
-    private fun buildCurrentSortCriteria(): List<Pair<SortField, SortDirection>> {
-        return sortPriorityOrder.map { field ->
+    private fun buildCurrentSortCriteria(): List<Pair<SortField, SortDirection>> =
+        sortPriorityOrder.map { field ->
             val dir = when (field) {
                 SortField.OCCURRENCE_COUNT -> countSortDir
                 SortField.DATE_ADDED -> dateSortDir
@@ -325,16 +402,16 @@ class ExtractedListActivity : AppCompatActivity() {
             }
             field to dir
         }
-    }
 
     private fun buildCurrentMediaKindFilter(): MediaKindFilter =
-        when (binding.sourceFilterChipGroup.checkedChipId) {
+        when (_binding?.sourceFilterChipGroup?.checkedChipId) {
             R.id.filterSourcePhotoChip -> MediaKindFilter.PHOTO
             R.id.filterSourceVideoChip -> MediaKindFilter.NON_PHOTO
             else -> MediaKindFilter.ALL
         }
 
     private fun loadOccurrences() {
+        if (_binding == null) return
         val query = OccurrenceQuery(
             languageTag = languageTag,
             itemType = itemType,
@@ -346,16 +423,16 @@ class ExtractedListActivity : AppCompatActivity() {
         )
         ioExecutor.execute {
             val rows = miningRepository.getActiveOccurrences(query)
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
+            activity?.runOnUiThread {
+                if (!isAdded || _binding == null) return@runOnUiThread
                 lastRows = rows
                 selectionState.retainValid(rows.map { it.occurrenceId })
-                renderRows() // keeps the active search query applied across refreshes
+                renderRows()
             }
         }
     }
 
-    // ---- Multiselect & batch triage (Occurrences tab) ----
+    // ---- Multiselect & batch triage ----
 
     private fun setupSelectionControls() {
         binding.selectModeButton.setOnClickListener {
@@ -392,35 +469,37 @@ class ExtractedListActivity : AppCompatActivity() {
     }
 
     private fun updateSelectionUi() {
+        val b = _binding ?: return
         val active = selectionState.isSelectionMode && currentTab == ListTab.OCCURRENCES
         selectionBackCallback.isEnabled = active
-        binding.normalHeaderBar.visibility = if (active) View.GONE else View.VISIBLE
-        binding.selectionHeaderBar.visibility = if (active) View.VISIBLE else View.GONE
-        binding.batchActionBar.visibility = if (active) View.VISIBLE else View.GONE
-        binding.selectModeButton.visibility =
+        navigator?.setBottomNavHiddenByScreen(active)
+        b.normalHeaderBar.visibility = if (active) View.GONE else View.VISIBLE
+        b.selectionHeaderBar.visibility = if (active) View.VISIBLE else View.GONE
+        b.batchActionBar.visibility = if (active) View.VISIBLE else View.GONE
+        b.selectModeButton.visibility =
             if (!active && currentTab == ListTab.OCCURRENCES) View.VISIBLE else View.GONE
 
         if (active) {
-            binding.selectionCountText.text = getString(R.string.selection_count, selectionState.selectedCount)
+            b.selectionCountText.text = getString(R.string.selection_count, selectionState.selectedCount)
             val visibleIds = displayedOccurrenceRows.map { it.occurrenceId }
-            binding.selectAllButton.text = getString(
+            b.selectAllButton.text = getString(
                 if (selectionState.allVisibleSelected(visibleIds)) {
                     R.string.selection_clear_all
                 } else {
                     R.string.selection_select_all
                 },
             )
-            binding.selectAllButton.isEnabled = visibleIds.isNotEmpty() && !isBatchRunning
+            b.selectAllButton.isEnabled = visibleIds.isNotEmpty() && !isBatchRunning
 
             val canAct = selectionState.selectedCount > 0 && !isBatchRunning
-            binding.batchMarkSeenButton.isEnabled = canAct
-            binding.batchHideButton.isEnabled = canAct
-            binding.batchArchiveButton.isEnabled = canAct
-            binding.batchDeleteButton.isEnabled = canAct
-            binding.batchFolderButton.isEnabled = canAct
-            binding.batchUnhideButton.isEnabled = canAct
-            val showUnhide = binding.filterHiddenChip.isChecked || binding.filterArchiveChip.isChecked
-            binding.batchUnhideButton.visibility = if (showUnhide) View.VISIBLE else View.GONE
+            b.batchMarkSeenButton.isEnabled = canAct
+            b.batchHideButton.isEnabled = canAct
+            b.batchArchiveButton.isEnabled = canAct
+            b.batchDeleteButton.isEnabled = canAct
+            b.batchFolderButton.isEnabled = canAct
+            b.batchUnhideButton.isEnabled = canAct
+            val showUnhide = b.filterHiddenChip.isChecked || b.filterArchiveChip.isChecked
+            b.batchUnhideButton.visibility = if (showUnhide) View.VISIBLE else View.GONE
         }
 
         adapter.setSelectionState(active, selectionState.selectedIds)
@@ -434,14 +513,15 @@ class ExtractedListActivity : AppCompatActivity() {
         updateSelectionUi()
         ioExecutor.execute {
             val changed = work(rows)
-            runOnUiThread {
+            activity?.runOnUiThread {
                 isBatchRunning = false
-                if (isFinishing || isDestroyed) return@runOnUiThread
+                val b = _binding ?: return@runOnUiThread
+                if (!isAdded) return@runOnUiThread
                 selectionState.exit()
                 updateSelectionUi()
                 loadOccurrences()
                 if (changed > 0) {
-                    UndoUi.maybeShow(binding.root, miningRepository) { loadActiveTab() }
+                    UndoUi.maybeShow(b.root, miningRepository) { loadActiveTab() }
                 }
             }
         }
@@ -454,9 +534,10 @@ class ExtractedListActivity : AppCompatActivity() {
         ioExecutor.execute {
             val folders = miningRepository.listWordFolders()
             val labels = (listOf(getString(R.string.folder_none)) + folders.map { it.name }).toTypedArray()
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                androidx.appcompat.app.AlertDialog.Builder(this)
+            activity?.runOnUiThread {
+                val ctx = context ?: return@runOnUiThread
+                if (!isAdded || _binding == null) return@runOnUiThread
+                AlertDialog.Builder(ctx)
                     .setTitle(R.string.folder_pick_title)
                     .setItems(labels) { _, which ->
                         val target: Long? = if (which == 0) null else folders[which - 1].id
@@ -473,8 +554,8 @@ class ExtractedListActivity : AppCompatActivity() {
     private fun loadWords() {
         ioExecutor.execute {
             val rows = miningRepository.getCanonicalItemDefinitions(languageTag, itemType)
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
+            activity?.runOnUiThread {
+                if (!isAdded || _binding == null) return@runOnUiThread
                 lastWordRows = rows
                 renderRows()
             }
@@ -482,16 +563,34 @@ class ExtractedListActivity : AppCompatActivity() {
     }
 
     companion object {
-        private const val EXTRA_ITEM_TYPE = "extra_item_type"
-        private const val EXTRA_LANGUAGE_TAG = "extra_language_tag"
+        private const val ARG_ITEM_TYPE = "arg_item_type"
+        private const val ARG_LANGUAGE_TAG = "arg_language_tag"
 
-        fun newIntent(
-            context: Context,
+        private data class SessionChipState(
+            val countSortDir: SortDirection = SortDirection.OFF,
+            val dateSortDir: SortDirection = SortDirection.DESC,
+            val rankSortDir: SortDirection = SortDirection.OFF,
+            val sortPriorityOrder: List<SortField> = listOf(
+                SortField.DATE_ADDED,
+                SortField.OCCURRENCE_COUNT,
+                SortField.CORPUS_RANK,
+            ),
+            val filterActive: Boolean = true,
+            val filterHidden: Boolean = false,
+            val filterArchive: Boolean = false,
+            val mediaKindFilter: MediaKindFilter = MediaKindFilter.ALL,
+        )
+
+        private val sessionChipStates = mutableMapOf<Pair<ItemType, LanguageTag>, SessionChipState>()
+
+        fun newInstance(
             itemType: ItemType,
             languageTag: LanguageTag = LanguageTag.JAPANESE,
-        ): Intent = Intent(context, ExtractedListActivity::class.java).apply {
-            putExtra(EXTRA_ITEM_TYPE, itemType.name)
-            putExtra(EXTRA_LANGUAGE_TAG, languageTag.name)
+        ): ExtractedListFragment = ExtractedListFragment().apply {
+            arguments = Bundle().apply {
+                putString(ARG_ITEM_TYPE, itemType.name)
+                putString(ARG_LANGUAGE_TAG, languageTag.name)
+            }
         }
     }
 }

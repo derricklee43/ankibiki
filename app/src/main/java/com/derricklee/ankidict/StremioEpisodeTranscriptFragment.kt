@@ -1,7 +1,5 @@
 package com.derricklee.ankidict
 
-import android.content.Context
-import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import android.text.Editable
@@ -11,23 +9,20 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Toast
-import androidx.appcompat.app.AppCompatActivity
+import androidx.fragment.app.Fragment
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.derricklee.ankidict.databinding.ActivityStremioEpisodeTranscriptBinding
 import com.derricklee.ankidict.databinding.ItemEpisodeTranscriptRowBinding
 
 /**
- * Chronological transcript view for a mined Stremio episode (Phase 1,
- * docs/episode-transcript-view-design.md; rulings D1a/D2a/D3b/D5a).
- *
- * Lists every cue from `stremio_cues` in timestamp order with search + filter chips
- * (`すべて` / `未読あり` / `保存済み`). Tapping a line opens [SentenceDetailActivity]
- * anchored to that exact `cueId`.
+ * Chronological episode transcript Fragment hosted inside a [TabHostFragment] back stack.
  */
-class StremioEpisodeTranscriptActivity : AppCompatActivity() {
+class StremioEpisodeTranscriptFragment : Fragment() {
 
-    private lateinit var binding: ActivityStremioEpisodeTranscriptBinding
+    private var _binding: ActivityStremioEpisodeTranscriptBinding? = null
+    private val binding get() = _binding!!
+
     private lateinit var miningRepository: MiningRepository
     private lateinit var adapter: TranscriptAdapter
     private lateinit var audioPlayer: EpisodeAudioPlayer
@@ -44,19 +39,53 @@ class StremioEpisodeTranscriptActivity : AppCompatActivity() {
 
     private var bundle: EpisodeTranscriptBundle? = null
 
+    private val navigator: AppNavigator? get() = activity as? AppNavigator
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        binding = ActivityStremioEpisodeTranscriptBinding.inflate(layoutInflater)
-        setContentView(binding.root)
+        val args = arguments
+        videoId = args?.getString(ARG_VIDEO_ID).orEmpty()
+        baseId = args?.getString(ARG_BASE_ID).orEmpty()
+        requestedDocId = args?.getLong(ARG_DOC_ID, -1L) ?: -1L
+        showName = args?.getString(ARG_SHOW_NAME).orEmpty()
+        episodeTitle = args?.getString(ARG_EPISODE_TITLE).orEmpty()
+        season = if (args?.containsKey(ARG_SEASON) == true) args.getInt(ARG_SEASON, -1).takeIf { it >= 0 } else null
+        episodeNumber = if (args?.containsKey(ARG_EPISODE_NUMBER) == true) args.getInt(ARG_EPISODE_NUMBER, -1).takeIf { it >= 0 } else null
+        anchorCueId = args?.getLong(ARG_ANCHOR_CUE_ID, -1L) ?: -1L
 
-        videoId = intent.getStringExtra(EXTRA_VIDEO_ID).orEmpty()
-        baseId = intent.getStringExtra(EXTRA_BASE_ID).orEmpty()
-        requestedDocId = intent.getLongExtra(EXTRA_DOC_ID, -1L)
-        showName = intent.getStringExtra(EXTRA_SHOW_NAME).orEmpty()
-        episodeTitle = intent.getStringExtra(EXTRA_EPISODE_TITLE).orEmpty()
-        season = if (intent.hasExtra(EXTRA_SEASON)) intent.getIntExtra(EXTRA_SEASON, -1).takeIf { it >= 0 } else null
-        episodeNumber = if (intent.hasExtra(EXTRA_EPISODE_NUMBER)) intent.getIntExtra(EXTRA_EPISODE_NUMBER, -1).takeIf { it >= 0 } else null
-        anchorCueId = intent.getLongExtra(EXTRA_ANCHOR_CUE_ID, -1L)
+        miningRepository = MiningRepository(requireContext())
+        audioPlayer = EpisodeAudioPlayer(
+            onStateChanged = { playingId ->
+                activity?.runOnUiThread {
+                    if (isAdded && _binding != null) adapter.setPlayingCueId(playingId)
+                }
+            },
+            onError = { err ->
+                activity?.runOnUiThread {
+                    val ctx = context ?: return@runOnUiThread
+                    if (isAdded && _binding != null) {
+                        Toast.makeText(
+                            ctx,
+                            getString(R.string.video_slice_failed, err.message ?: "?"),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                }
+            },
+        )
+    }
+
+    override fun onCreateView(
+        inflater: LayoutInflater,
+        container: ViewGroup?,
+        savedInstanceState: Bundle?,
+    ): View {
+        _binding = ActivityStremioEpisodeTranscriptBinding.inflate(inflater, container, false)
+        return binding.root
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
 
         binding.episodeTitleText.text = EpisodeTranscript.formatEpisodeTitle(
             season = season,
@@ -66,31 +95,11 @@ class StremioEpisodeTranscriptActivity : AppCompatActivity() {
         )
         binding.episodeSubtitleText.text = showName
 
-        miningRepository = MiningRepository(this)
-        audioPlayer = EpisodeAudioPlayer(
-            onStateChanged = { playingId ->
-                runOnUiThread {
-                    if (!isFinishing && !isDestroyed) adapter.setPlayingCueId(playingId)
-                }
-            },
-            onError = { err ->
-                runOnUiThread {
-                    if (!isFinishing && !isDestroyed) {
-                        Toast.makeText(
-                            this,
-                            getString(R.string.video_slice_failed, err.message ?: "?"),
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                    }
-                }
-            },
-        )
         adapter = TranscriptAdapter(
             onLineClick = { line ->
                 val current = bundle ?: return@TranscriptAdapter
-                startActivity(
-                    SentenceDetailActivity.newIntent(
-                        context = this,
+                navigator?.push(
+                    SentenceDetailFragment.newInstance(
                         photoId = -1L,
                         sentence = line.text,
                         languageTag = current.languageTag,
@@ -104,9 +113,9 @@ class StremioEpisodeTranscriptActivity : AppCompatActivity() {
                 audioPlayer.toggle(line.cueId, path)
             },
         )
-        binding.transcriptRecyclerView.layoutManager = LinearLayoutManager(this)
+        binding.transcriptRecyclerView.layoutManager = LinearLayoutManager(requireContext())
         binding.transcriptRecyclerView.adapter = adapter
-        binding.backButton.setOnClickListener { finish() }
+        binding.backButton.setOnClickListener { navigator?.pop() }
 
         binding.transcriptFilterChipGroup.setOnCheckedStateChangeListener { _, _ -> renderLines() }
         binding.searchEditText.addTextChangedListener(object : TextWatcher {
@@ -119,22 +128,35 @@ class StremioEpisodeTranscriptActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         loadTranscript()
-        UndoUi.maybeShow(binding.root, miningRepository) { loadTranscript() }
+        _binding?.let { b ->
+            UndoUi.maybeShow(b.root, miningRepository) { loadTranscript() }
+        }
+    }
+
+    override fun onPause() {
+        if (::audioPlayer.isInitialized) audioPlayer.stop()
+        super.onPause()
     }
 
     override fun onStop() {
-        audioPlayer.stop()
+        if (::audioPlayer.isInitialized) audioPlayer.stop()
         super.onStop()
     }
 
+    override fun onDestroyView() {
+        if (::audioPlayer.isInitialized) audioPlayer.stop(notify = false)
+        _binding = null
+        super.onDestroyView()
+    }
+
     override fun onDestroy() {
-        audioPlayer.stop(notify = false)
-        miningRepository.close()
+        if (::audioPlayer.isInitialized) audioPlayer.stop(notify = false)
+        if (::miningRepository.isInitialized) miningRepository.close()
         super.onDestroy()
     }
 
     private fun currentFilter(): EpisodeTranscriptFilter =
-        when (binding.transcriptFilterChipGroup.checkedChipId) {
+        when (_binding?.transcriptFilterChipGroup?.checkedChipId) {
             R.id.filterUnseenChip -> EpisodeTranscriptFilter.HAS_UNSEEN
             R.id.filterMinedChip -> EpisodeTranscriptFilter.MINED
             R.id.filterCachedChip -> EpisodeTranscriptFilter.CACHED_CLIPS
@@ -143,7 +165,7 @@ class StremioEpisodeTranscriptActivity : AppCompatActivity() {
         }
 
     private fun loadTranscript() {
-        val appCtx = applicationContext
+        val appCtx = context?.applicationContext ?: return
         AppIo.io.execute {
             val loaded = miningRepository.loadEpisodeTranscript(
                 videoId = videoId,
@@ -151,8 +173,8 @@ class StremioEpisodeTranscriptActivity : AppCompatActivity() {
                 requestedDocId = requestedDocId,
                 context = appCtx,
             )
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
+            activity?.runOnUiThread {
+                if (!isAdded || _binding == null) return@runOnUiThread
                 bundle = loaded
                 renderLines()
             }
@@ -160,26 +182,31 @@ class StremioEpisodeTranscriptActivity : AppCompatActivity() {
     }
 
     private fun renderLines() {
+        val b = _binding ?: return
         val current = bundle
         if (current == null) {
             adapter.submitList(emptyList(), LanguageTag.JAPANESE)
-            binding.emptyTranscriptText.visibility = View.VISIBLE
-            binding.episodeSubtitleText.text = showName
+            b.emptyTranscriptText.visibility = View.VISIBLE
+            b.episodeSubtitleText.text = showName
             return
         }
-        val query = binding.searchEditText.text?.toString().orEmpty()
+        val query = b.searchEditText.text?.toString().orEmpty()
         val filter = currentFilter()
         val filtered = EpisodeTranscript.filterLines(current.lines, filter, query)
         adapter.submitList(filtered, current.languageTag, anchorCueId)
-        binding.emptyTranscriptText.visibility = if (filtered.isEmpty()) View.VISIBLE else View.GONE
+        b.emptyTranscriptText.visibility = if (filtered.isEmpty()) View.VISIBLE else View.GONE
 
         if (!hasScrolledToAnchor && anchorCueId > 0L) {
             val anchorPos = filtered.indexOfFirst { it.cueId == anchorCueId }
             if (anchorPos >= 0) {
                 hasScrolledToAnchor = true
-                binding.transcriptRecyclerView.post {
-                    val lm = binding.transcriptRecyclerView.layoutManager as? LinearLayoutManager
-                    lm?.scrollToPositionWithOffset(anchorPos, (binding.transcriptRecyclerView.height / 3).coerceAtLeast(120))
+                b.transcriptRecyclerView.post {
+                    val cur = _binding ?: return@post
+                    val lm = cur.transcriptRecyclerView.layoutManager as? LinearLayoutManager
+                    lm?.scrollToPositionWithOffset(
+                        anchorPos,
+                        (cur.transcriptRecyclerView.height / 3).coerceAtLeast(120),
+                    )
                 }
             }
         }
@@ -190,7 +217,7 @@ class StremioEpisodeTranscriptActivity : AppCompatActivity() {
         } else {
             getString(R.string.episode_transcript_filtered_count, filtered.size, total)
         }
-        binding.episodeSubtitleText.text =
+        b.episodeSubtitleText.text =
             if (showName.isNotBlank()) "$showName · $countPart" else countPart
     }
 
@@ -274,17 +301,16 @@ class StremioEpisodeTranscriptActivity : AppCompatActivity() {
     }
 
     companion object {
-        private const val EXTRA_VIDEO_ID = "extra_video_id"
-        private const val EXTRA_BASE_ID = "extra_base_id"
-        private const val EXTRA_DOC_ID = "extra_doc_id"
-        private const val EXTRA_SHOW_NAME = "extra_show_name"
-        private const val EXTRA_EPISODE_TITLE = "extra_episode_title"
-        private const val EXTRA_SEASON = "extra_season"
-        private const val EXTRA_EPISODE_NUMBER = "extra_episode_number"
-        private const val EXTRA_ANCHOR_CUE_ID = "extra_anchor_cue_id"
+        private const val ARG_VIDEO_ID = "arg_video_id"
+        private const val ARG_BASE_ID = "arg_base_id"
+        private const val ARG_DOC_ID = "arg_doc_id"
+        private const val ARG_SHOW_NAME = "arg_show_name"
+        private const val ARG_EPISODE_TITLE = "arg_episode_title"
+        private const val ARG_SEASON = "arg_season"
+        private const val ARG_EPISODE_NUMBER = "arg_episode_number"
+        private const val ARG_ANCHOR_CUE_ID = "arg_anchor_cue_id"
 
-        fun newIntent(
-            context: Context,
+        fun newInstance(
             videoId: String,
             baseId: String,
             docId: Long,
@@ -293,15 +319,17 @@ class StremioEpisodeTranscriptActivity : AppCompatActivity() {
             season: Int? = null,
             episodeNumber: Int? = null,
             anchorCueId: Long = -1L,
-        ): Intent = Intent(context, StremioEpisodeTranscriptActivity::class.java).apply {
-            putExtra(EXTRA_VIDEO_ID, videoId)
-            putExtra(EXTRA_BASE_ID, baseId)
-            putExtra(EXTRA_DOC_ID, docId)
-            putExtra(EXTRA_SHOW_NAME, showName)
-            putExtra(EXTRA_EPISODE_TITLE, episodeTitle)
-            if (season != null) putExtra(EXTRA_SEASON, season)
-            if (episodeNumber != null) putExtra(EXTRA_EPISODE_NUMBER, episodeNumber)
-            if (anchorCueId > 0L) putExtra(EXTRA_ANCHOR_CUE_ID, anchorCueId)
+        ): StremioEpisodeTranscriptFragment = StremioEpisodeTranscriptFragment().apply {
+            arguments = Bundle().apply {
+                putString(ARG_VIDEO_ID, videoId)
+                putString(ARG_BASE_ID, baseId)
+                putLong(ARG_DOC_ID, docId)
+                putString(ARG_SHOW_NAME, showName)
+                putString(ARG_EPISODE_TITLE, episodeTitle)
+                if (season != null) putInt(ARG_SEASON, season)
+                if (episodeNumber != null) putInt(ARG_EPISODE_NUMBER, episodeNumber)
+                if (anchorCueId > 0L) putLong(ARG_ANCHOR_CUE_ID, anchorCueId)
+            }
         }
     }
 }

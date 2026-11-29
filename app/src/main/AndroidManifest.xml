@@ -49,61 +49,9 @@
             </intent-filter>
         </activity>
 
-        <activity
-            android:name=".PhotoLibraryActivity"
-            android:exported="false" />
-
-        <activity
-            android:name=".ClaimsQueueActivity"
-            android:exported="false" />
-
-        <activity
-            android:name=".GoldDashboardActivity"
-            android:exported="false" />
-
-        <activity
-            android:name=".UndoHistoryActivity"
-            android:exported="false" />
-
-        <activity
-            android:name=".StremioConsoleActivity"
-            android:exported="false" />
-
-        <activity
-            android:name=".VideoClipLibraryActivity"
-            android:exported="false" />
-
         <!-- v16 user dictionary (docs/user-dictionary-design.md, RULED 2026-11-26) -->
         <activity
             android:name=".UserDictionaryActivity"
-            android:exported="false" />
-
-        <activity
-            android:name=".StremioEpisodesActivity"
-            android:exported="false" />
-
-        <activity
-            android:name=".StremioEpisodeTranscriptActivity"
-            android:exported="false" />
-
-        <activity
-            android:name=".SentenceContextActivity"
-            android:exported="false" />
-
-        <activity
-            android:name=".PhotoDetailActivity"
-            android:exported="false" />
-
-        <activity
-            android:name=".ExtractedListActivity"
-            android:exported="false" />
-
-        <activity
-            android:name=".WordGrammarDetailActivity"
-            android:exported="false" />
-
-        <activity
-            android:name=".SentenceDetailActivity"
             android:exported="false" />
 
         <activity
