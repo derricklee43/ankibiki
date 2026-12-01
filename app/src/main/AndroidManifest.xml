@@ -39,6 +39,16 @@
         android:label="@string/app_name"
         android:theme="@style/Theme.AnkiDict">
 
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/anki_export_file_paths" />
+        </provider>
+
         <activity
             android:name=".MainActivity"
             android:alwaysRetainTaskState="true"
@@ -65,6 +75,10 @@
 
         <activity
             android:name=".CardPreviewActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".BulkAnkiExportActivity"
             android:exported="false" />
 
         <activity

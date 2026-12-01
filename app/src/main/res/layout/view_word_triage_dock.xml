@@ -1,0 +1,206 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="?attr/colorSurfaceContainerHigh"
+    android:elevation="10dp"
+    android:orientation="vertical"
+    android:outlineProvider="bounds">
+
+    <View
+        android:id="@+id/wordDockTopBorder"
+        android:layout_width="match_parent"
+        android:layout_height="1.5dp"
+        android:background="?attr/colorOutlineVariant" />
+
+    <LinearLayout
+        android:id="@+id/wordRevealSection"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="16dp"
+        android:paddingTop="20dp"
+        android:paddingEnd="16dp"
+        android:paddingBottom="18dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical"
+            android:paddingEnd="8dp">
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/kanaRevealChip"
+                style="@style/Widget.Material3.Chip.Assist"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/reveal_chip_kana"
+                android:textColor="?attr/colorPrimary"
+                android:textSize="13sp"
+                android:theme="@style/ThemeOverlay.AnkiDict.ChipNoElevationOverlay"
+                app:chipBackgroundColor="?attr/colorSurface"
+                app:chipIcon="@drawable/ic_visibility"
+                app:chipIconSize="16dp"
+                app:chipIconTint="?attr/colorPrimary"
+                app:chipIconVisible="true"
+                app:chipMinHeight="30dp"
+                app:chipStrokeColor="?attr/colorPrimary"
+                app:chipStrokeWidth="1dp"
+                app:chipSurfaceColor="@android:color/transparent"
+                app:ensureMinTouchTargetSize="false"
+                app:iconStartPadding="4dp"
+                app:textStartPadding="4dp" />
+
+            <TextView
+                android:id="@+id/kanaValueText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingVertical="2dp"
+                android:textColor="?attr/colorOnSurface"
+                android:textSize="15sp"
+                android:visibility="gone" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/meaningRevealChip"
+                style="@style/Widget.Material3.Chip.Assist"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:text="@string/reveal_chip_meaning"
+                android:textColor="?attr/colorPrimary"
+                android:textSize="13sp"
+                android:theme="@style/ThemeOverlay.AnkiDict.ChipNoElevationOverlay"
+                app:chipBackgroundColor="?attr/colorSurface"
+                app:chipIcon="@drawable/ic_visibility"
+                app:chipIconSize="16dp"
+                app:chipIconTint="?attr/colorPrimary"
+                app:chipIconVisible="true"
+                app:chipMinHeight="30dp"
+                app:chipStrokeColor="?attr/colorPrimary"
+                app:chipStrokeWidth="1dp"
+                app:chipSurfaceColor="@android:color/transparent"
+                app:ensureMinTouchTargetSize="false"
+                app:iconStartPadding="4dp"
+                app:textStartPadding="4dp" />
+
+            <LinearLayout
+                android:id="@+id/meaningRevealedRow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/meaningValueText"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:paddingVertical="2dp"
+                    android:paddingEnd="10dp"
+                    android:textColor="?attr/colorOnSurfaceVariant"
+                    android:textSize="14sp" />
+
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/meaningEditChip"
+                    style="@style/Widget.Material3.Chip.Assist"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:contentDescription="@string/btn_edit_content_desc"
+                    android:theme="@style/ThemeOverlay.AnkiDict.ChipNoElevationOverlay"
+                    android:visibility="gone"
+                    app:chipBackgroundColor="?attr/colorSurface"
+                    app:chipEndPadding="4dp"
+                    app:chipIcon="@drawable/ic_edit_pencil"
+                    app:chipIconSize="16dp"
+                    app:chipIconTint="?attr/colorPrimary"
+                    app:chipIconVisible="true"
+                    app:chipMinHeight="30dp"
+                    app:chipStartPadding="4dp"
+                    app:chipStrokeColor="?attr/colorPrimary"
+                    app:chipStrokeWidth="1dp"
+                    app:chipSurfaceColor="@android:color/transparent"
+                    app:ensureMinTouchTargetSize="false"
+                    app:iconEndPadding="0dp"
+                    app:iconStartPadding="4dp"
+                    app:textEndPadding="0dp"
+                    app:textStartPadding="0dp" />
+
+            </LinearLayout>
+
+        </LinearLayout>
+
+        <ImageView
+            android:id="@+id/openDetailChevron"
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:alpha="0.55"
+            android:importantForAccessibility="no"
+            android:src="@drawable/ic_chevron_right"
+            android:visibility="gone"
+            app:tint="?attr/colorOnSurfaceVariant" />
+
+    </LinearLayout>
+
+    <View
+        android:id="@+id/wordDockDivider"
+        android:layout_width="match_parent"
+        android:layout_height="1.5dp"
+        android:layout_marginHorizontal="16dp"
+        android:layout_marginBottom="4dp"
+        android:background="?attr/colorOutlineVariant"
+        android:visibility="gone" />
+
+    <LinearLayout
+        android:id="@+id/wordDockButtonsRow"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:paddingHorizontal="12dp"
+        android:paddingBottom="8dp"
+        android:visibility="gone">
+
+        <Button
+            android:id="@+id/dockMarkSeenButton"
+            style="?attr/buttonBarButtonStyle"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:paddingHorizontal="4dp"
+            android:text="@string/btn_mark_seen" />
+
+        <Button
+            android:id="@+id/dockHideButton"
+            style="?attr/buttonBarButtonStyle"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:paddingHorizontal="4dp"
+            android:text="@string/btn_hide" />
+
+        <Button
+            android:id="@+id/dockArchiveButton"
+            style="?attr/buttonBarButtonStyle"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:paddingHorizontal="4dp"
+            android:text="@string/btn_archive" />
+
+        <Button
+            android:id="@+id/dockFolderButton"
+            style="?attr/buttonBarButtonStyle"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:paddingHorizontal="4dp"
+            android:text="@string/label_folder" />
+
+    </LinearLayout>
+
+</LinearLayout>

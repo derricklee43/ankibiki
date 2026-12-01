@@ -124,9 +124,82 @@ class AnkiRepository(private val context: Context) {
         addContentApi.findDuplicateNotes(modelId, key).mapNotNull { it?.getKey() }
     }.getOrDefault(emptyList())
 
-    /** Import a media file into Anki's collection; returns the stored filename for field embedding. */
-    fun addMediaFile(uri: String, preferredName: String, mimeType: String): String? = runCatching {
-        addContentApi.addMediaFromUri(Uri.parse(uri), preferredName, mimeType)
+    /**
+     * Batched duplicate check for [keys] in [modelId]: returns the subset of [keys] that already
+     * have at least one note in AnkiDroid with that first field.
+     */
+    fun findDuplicateKeys(modelId: Long, keys: List<String>): Set<String> {
+        if (keys.isEmpty() || !isAnkiDroidAvailable()) return emptySet()
+        return runCatching {
+            val dupes = linkedSetOf<String>()
+            val sparse = addContentApi.findDuplicateNotes(modelId, keys) ?: return@runCatching emptySet()
+            for (i in 0 until sparse.size()) {
+                val keyIdx = sparse.keyAt(i)
+                val matches = sparse.valueAt(i)
+                if (!matches.isNullOrEmpty()) {
+                    keys.getOrNull(keyIdx)?.let { dupes += it }
+                }
+            }
+            dupes
+        }.getOrDefault(emptySet())
+    }
+
+    /**
+     * Resolves all Anki deck names containing notes whose first field matches each expression in
+     * [expressions], across all models in AnkiDroid. Used by Folder View to display live Anki
+     * deck badges in the 3rd column.
+     */
+    fun findDeckNamesByExpression(expressions: List<String>): Map<String, List<String>> {
+        val unique = expressions.filter { it.isNotBlank() }.distinct()
+        if (unique.isEmpty() || !isAnkiDroidAvailable()) return emptyMap()
+        return runCatching {
+            val deckNameById = addContentApi.deckList.orEmpty()
+            val models = addContentApi.modelList.orEmpty()
+            val noteDeckCache = HashMap<Long, String?>()
+            val decksByExpr = LinkedHashMap<String, LinkedHashSet<String>>()
+            for (modelId in models.keys) {
+                val sparse = runCatching { addContentApi.findDuplicateNotes(modelId, unique) }.getOrNull()
+                    ?: continue
+                for (i in 0 until sparse.size()) {
+                    val expr = unique.getOrNull(sparse.keyAt(i)) ?: continue
+                    val notes = sparse.valueAt(i) ?: continue
+                    for (note in notes) {
+                        val deckName = noteDeckCache.getOrPut(note.id) {
+                            val did = queryDeckIdForNote(note.id)
+                            if (did != null && did > 0L) deckNameById[did] else null
+                        }
+                        if (!deckName.isNullOrBlank()) {
+                            decksByExpr.getOrPut(expr) { linkedSetOf() }.add(deckName)
+                        }
+                    }
+                }
+            }
+            decksByExpr.mapValues { it.value.toList() }
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun queryDeckIdForNote(noteId: Long): Long? {
+        if (noteId <= 0L) return null
+        val cardsUri = Uri.withAppendedPath(FlashCardsContract.Note.CONTENT_URI, "$noteId/cards")
+        return runCatching {
+            context.contentResolver.query(
+                cardsUri,
+                arrayOf(FlashCardsContract.Card.DECK_ID),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getLong(0) else null
+            }
+        }.getOrNull()
+    }
+
+    /**
+     * Import a media file into Anki's collection; [mediaKind] must be `"image"` or `"audio"`.
+     * Returns the ready-to-embed tag (`<img src="..." />` or `[sound:...]`), or `null` on failure.
+     */
+    fun addMediaFile(uri: String, preferredName: String, mediaKind: String): String? = runCatching {
+        addContentApi.addMediaFromUri(Uri.parse(uri), preferredName, mediaKind)
     }.getOrNull()
 
     // CONTENT_URI_V2 runs selection/selectionArgs as parameterized SQL against the notes table.

@@ -962,7 +962,9 @@ fun MiningRepository.listWordRowsInFolder(
                   AND (m2.kind <> 'photo' OR p2.status = 'KEEP')
             ) AS occurrence_count,
             IFNULL(l.latest_id, -1),
-            i.item_type
+            i.item_type,
+            i.anki_note_id,
+            i.deck_name
         FROM extracted_items i
         LEFT JOIN (
             SELECT o.language_tag AS lt, o.item_type AS it, o.expression AS ex,
@@ -987,6 +989,8 @@ fun MiningRepository.listWordRowsInFolder(
         while (cursor.moveToNext()) {
             val rowItemType = runCatching { ItemType.valueOf(cursor.getString(7)) }
                 .getOrDefault(itemType ?: ItemType.WORD)
+            val noteId = if (cursor.isNull(8)) null else cursor.getLong(8)
+            val deckName = cursor.getStringOrNull(9)?.takeIf { it.isNotBlank() }
             results.add(
                 WordDefinitionRow(
                     occurrenceId = cursor.getLong(6),
@@ -998,6 +1002,8 @@ fun MiningRepository.listWordRowsInFolder(
                     occurrenceCount = cursor.getInt(5),
                     levelBadge = cursor.getStringOrNull(3),
                     corpusRank = cursor.getIntOrNull(4),
+                    ankiNoteId = noteId,
+                    ankiDeckNames = listOfNotNull(deckName),
                 ),
             )
         }

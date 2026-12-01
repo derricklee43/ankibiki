@@ -7,12 +7,11 @@
     android:fitsSystemWindows="true"
     android:orientation="vertical">
 
-    <!-- Top Header / Elevated focused-word component (back button integrated; elevated when focused word is set) -->
+    <!-- Top Title Header (elevated gray with bottom border when focused word is set) -->
     <LinearLayout
-        android:id="@+id/focusWordActionBar"
+        android:id="@+id/focusWordTopBar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginBottom="32dp"
         android:orientation="vertical"
         android:outlineProvider="bounds">
 
@@ -21,7 +20,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:paddingTop="12dp"
-            android:paddingBottom="4dp">
+            android:paddingBottom="12dp">
 
             <TextView
                 android:id="@+id/focusWordTitle"
@@ -57,62 +56,6 @@
         </FrameLayout>
 
         <View
-            android:id="@+id/focusWordDivider"
-            android:layout_width="match_parent"
-            android:layout_height="1.5dp"
-            android:layout_marginHorizontal="16dp"
-            android:layout_marginBottom="4dp"
-            android:background="?attr/colorOutlineVariant"
-            android:visibility="gone" />
-
-        <LinearLayout
-            android:id="@+id/focusWordButtonsRow"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:paddingHorizontal="12dp"
-            android:paddingBottom="8dp"
-            android:visibility="gone">
-
-            <Button
-                android:id="@+id/focusMarkSeenButton"
-                style="?attr/buttonBarButtonStyle"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:paddingHorizontal="4dp"
-                android:text="@string/btn_mark_seen" />
-
-            <Button
-                android:id="@+id/focusHideButton"
-                style="?attr/buttonBarButtonStyle"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:paddingHorizontal="4dp"
-                android:text="@string/btn_hide" />
-
-            <Button
-                android:id="@+id/focusArchiveButton"
-                style="?attr/buttonBarButtonStyle"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:paddingHorizontal="4dp"
-                android:text="@string/btn_archive" />
-
-            <Button
-                android:id="@+id/focusFolderButton"
-                style="?attr/buttonBarButtonStyle"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:paddingHorizontal="4dp"
-                android:text="@string/label_folder" />
-
-        </LinearLayout>
-
-        <View
             android:id="@+id/focusWordBottomBorder"
             android:layout_width="match_parent"
             android:layout_height="1.5dp"
@@ -128,6 +71,7 @@
         android:clipToPadding="false"
         android:fillViewport="true"
         android:paddingHorizontal="20dp"
+        android:paddingTop="12dp"
         android:paddingBottom="12dp">
 
         <LinearLayout
@@ -331,5 +275,13 @@
 
         </LinearLayout>
     </ScrollView>
+
+    <!-- Shared Bottom Elevated Dock (above primary nav): kana & imi reveal chips -> hr -> action buttons -->
+    <include
+        android:id="@+id/focusWordDock"
+        layout="@layout/view_word_triage_dock"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:visibility="gone" />
 
 </LinearLayout>

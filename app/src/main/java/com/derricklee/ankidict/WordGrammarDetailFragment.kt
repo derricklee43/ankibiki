@@ -1,8 +1,11 @@
 package com.derricklee.ankidict
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.os.Bundle
+import android.text.Editable
 import android.text.SpannableString
+import android.text.TextWatcher
 import android.text.style.ForegroundColorSpan
 import android.util.TypedValue
 import android.view.Gravity
@@ -12,8 +15,13 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.PopupMenu
 import androidx.fragment.app.Fragment
@@ -54,13 +62,20 @@ class WordGrammarDetailFragment : Fragment() {
     private var expression: String = ""
 
     private var isKanjiRevealed = false
-    private var isKanaRevealed = false
-    private var isMeaningRevealed = false
+    private var wordDockController: WordTriageDockController? = null
     private var userDictBusy = false
     private var currentDetail: ExtractedItemDetail? = null
     private var currentKanjiTrees: List<DecompositionNode> = emptyList()
 
     private val navigator: AppNavigator? get() = activity as? AppNavigator
+
+    private val createAnkiCardLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK && isAdded && _binding != null) {
+            loadDetail()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -76,8 +91,6 @@ class WordGrammarDetailFragment : Fragment() {
 
         if (savedInstanceState != null) {
             isKanjiRevealed = savedInstanceState.getBoolean(STATE_KANJI_REVEALED, false)
-            isKanaRevealed = savedInstanceState.getBoolean(STATE_KANA_REVEALED, false)
-            isMeaningRevealed = savedInstanceState.getBoolean(STATE_MEANING_REVEALED, false)
         }
 
         val ctx = requireContext()
@@ -203,20 +216,20 @@ class WordGrammarDetailFragment : Fragment() {
             isKanjiRevealed = true
             updateRevealViews()
         }
-        binding.kanaRevealButton.setOnClickListener {
-            isKanaRevealed = true
-            updateRevealViews()
-        }
-        binding.kanaEditButton.setOnClickListener { showReadingEditorDialog() }
         binding.reparseUserWordButton.setOnClickListener { runReparseUserWord() }
         binding.unlinkedSentencesApplyButton.setOnClickListener { runReparseUserWord() }
-        binding.overflowMenuButton.setOnClickListener { showHeaderOverflowMenu(it) }
-        binding.meaningRevealButton.setOnClickListener {
-            isMeaningRevealed = true
-            updateRevealViews()
+        binding.createAnkiCardButton.setOnClickListener {
+            val ctx = context ?: return@setOnClickListener
+            createAnkiCardLauncher.launch(
+                DeckPickerActivity.newIntent(
+                    context = ctx,
+                    languageTag = languageTag,
+                    itemType = itemType,
+                    expression = expression,
+                ),
+            )
         }
-
-        binding.meaningEditButton.setOnClickListener { showDefinitionEditorDialog() }
+        binding.overflowMenuButton.setOnClickListener { showHeaderOverflowMenu(it) }
         binding.userNotesEditButton.setOnClickListener {
             showUserTextEditor(
                 getString(R.string.user_notes_dialog_title),
@@ -232,60 +245,67 @@ class WordGrammarDetailFragment : Fragment() {
         }
         binding.folderEditButton.setOnClickListener { showFolderPicker() }
 
-        binding.meaningPickButton.visibility = if (itemType == ItemType.GRAMMAR) View.GONE else View.VISIBLE
-        binding.meaningPickButton.setOnClickListener { showDefinitionPickDialog() }
-        binding.folderActionButton.setOnClickListener { showFolderPicker() }
-        binding.corpusActionRow.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            alignTargetWordWithFirstButton()
-        }
-
-        binding.markSeenButton.setOnClickListener {
-            setActionButtonsEnabled(false)
-            ioExecutor.execute {
-                if (occurrenceId >= 0L) {
-                    miningRepository.markOccurrenceSeen(occurrenceId)
+        wordDockController = WordTriageDockController(
+            binding = binding.wordDock,
+            backButton = binding.backButton,
+            titleView = binding.targetExpressionText,
+            languageTag = languageTag,
+            itemType = itemType,
+            expression = expression,
+            alwaysShowMeaningSlot = true,
+            onOpenDetail = null,
+            onEditMeaning = { showDefinitionPickOrCustomDialog() },
+            onMarkSeen = {
+                setActionButtonsEnabled(false)
+                ioExecutor.execute {
+                    if (occurrenceId >= 0L) {
+                        miningRepository.markOccurrenceSeen(occurrenceId)
+                    }
+                    activity?.runOnUiThread {
+                        val uiCtx = context ?: return@runOnUiThread
+                        if (!isAdded || _binding == null) return@runOnUiThread
+                        Toast.makeText(uiCtx, R.string.occurrence_marked_seen_toast, Toast.LENGTH_SHORT).show()
+                        navigator?.pop()
+                    }
                 }
-                activity?.runOnUiThread {
-                    val uiCtx = context ?: return@runOnUiThread
-                    if (!isAdded || _binding == null) return@runOnUiThread
-                    Toast.makeText(uiCtx, R.string.occurrence_marked_seen_toast, Toast.LENGTH_SHORT).show()
-                    navigator?.pop()
+            },
+            onHide = {
+                setActionButtonsEnabled(false)
+                ioExecutor.execute {
+                    miningRepository.hideItem(languageTag, itemType, expression)
+                    activity?.runOnUiThread {
+                        val uiCtx = context ?: return@runOnUiThread
+                        if (!isAdded || _binding == null) return@runOnUiThread
+                        Toast.makeText(uiCtx, R.string.item_hidden_toast, Toast.LENGTH_SHORT).show()
+                        navigator?.pop()
+                    }
                 }
-            }
-        }
-
-        binding.hideItemButton.setOnClickListener {
-            setActionButtonsEnabled(false)
-            ioExecutor.execute {
-                miningRepository.hideItem(languageTag, itemType, expression)
-                activity?.runOnUiThread {
-                    val uiCtx = context ?: return@runOnUiThread
-                    if (!isAdded || _binding == null) return@runOnUiThread
-                    Toast.makeText(uiCtx, R.string.item_hidden_toast, Toast.LENGTH_SHORT).show()
-                    navigator?.pop()
+            },
+            onArchive = {
+                setActionButtonsEnabled(false)
+                ioExecutor.execute {
+                    miningRepository.archiveItem(languageTag, itemType, expression)
+                    activity?.runOnUiThread {
+                        val uiCtx = context ?: return@runOnUiThread
+                        if (!isAdded || _binding == null) return@runOnUiThread
+                        Toast.makeText(uiCtx, R.string.item_archived_toast, Toast.LENGTH_SHORT).show()
+                        navigator?.pop()
+                    }
                 }
-            }
+            },
+            onFolder = { showFolderPicker() },
+        ).also { controller ->
+            controller.seedFromCache(
+                showMarkSeen = occurrenceId >= 0L,
+                defaultShowCorpusActions = true,
+            )
         }
-
-        binding.archiveItemButton.setOnClickListener {
-            setActionButtonsEnabled(false)
-            ioExecutor.execute {
-                miningRepository.archiveItem(languageTag, itemType, expression)
-                activity?.runOnUiThread {
-                    val uiCtx = context ?: return@runOnUiThread
-                    if (!isAdded || _binding == null) return@runOnUiThread
-                    Toast.makeText(uiCtx, R.string.item_archived_toast, Toast.LENGTH_SHORT).show()
-                    navigator?.pop()
-                }
-            }
-        }
+        binding.overflowMenuButton.visibility = if (occurrenceId >= 0L) View.VISIBLE else View.GONE
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(STATE_KANJI_REVEALED, isKanjiRevealed)
-        outState.putBoolean(STATE_KANA_REVEALED, isKanaRevealed)
-        outState.putBoolean(STATE_MEANING_REVEALED, isMeaningRevealed)
     }
 
     override fun onResume() {
@@ -297,6 +317,7 @@ class WordGrammarDetailFragment : Fragment() {
     }
 
     override fun onDestroyView() {
+        wordDockController = null
         _binding = null
         super.onDestroyView()
     }
@@ -312,21 +333,26 @@ class WordGrammarDetailFragment : Fragment() {
         val popup = PopupMenu(ctx, anchor)
         val menu = popup.menu
         if (detail.isUserDictionaryWord) {
-            menu.add(0, MENU_REPARSE_USER_WORD, 0, getString(R.string.user_word_reparse_action))
+            menu.add(0, MENU_EDIT_USER_READING, 0, getString(R.string.user_word_edit_reading_action))
+            menu.add(0, MENU_REPARSE_USER_WORD, 1, getString(R.string.user_word_reparse_action))
             val delUwTitle = SpannableString(getString(R.string.user_word_delete_action)).apply {
                 setSpan(ForegroundColorSpan(0xFFD32F2F.toInt()), 0, length, 0)
             }
-            menu.add(0, MENU_DELETE_USER_WORD, 1, delUwTitle)
+            menu.add(0, MENU_DELETE_USER_WORD, 2, delUwTitle)
         }
         if (occurrenceId >= 0L) {
             val delOccTitle = SpannableString(getString(R.string.btn_delete)).apply {
                 setSpan(ForegroundColorSpan(0xFFD32F2F.toInt()), 0, length, 0)
             }
-            menu.add(0, MENU_DELETE_OCCURRENCE, 2, delOccTitle)
+            menu.add(0, MENU_DELETE_OCCURRENCE, 3, delOccTitle)
         }
         if (menu.size() == 0) return
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
+                MENU_EDIT_USER_READING -> {
+                    showReadingEditorDialog()
+                    true
+                }
                 MENU_REPARSE_USER_WORD -> {
                     runReparseUserWord()
                     true
@@ -380,55 +406,11 @@ class WordGrammarDetailFragment : Fragment() {
 
     private fun loadDetail() {
         ioExecutor.execute {
-            var detail = miningRepository.getItemDetail(languageTag, itemType, expression)
-            var kanjiTrees: List<DecompositionNode> = emptyList()
-            if (detail != null) {
-                val kanjiSource = detail.kanji
-                if (kanjiSource.isNotBlank()) {
-                    kanjiTrees = heisigRadicalRepository.buildWordDecompositionTrees(kanjiSource)
-                }
-                if (detail.ankiNoteId == null) {
-                    val match = ankiCardService.findMatch(
-                        languageTag = detail.languageTag,
-                        itemType = detail.itemType,
-                        expression = detail.expression,
-                        reading = detail.kana,
-                    )
-                    if (match != null) {
-                        miningRepository.updateExtractedItemAnkiMatch(
-                            languageTag = detail.languageTag,
-                            itemType = detail.itemType,
-                            expression = detail.expression,
-                            match = match,
-                        )
-                        detail = detail.copy(
-                            ankiAccountId = match.accountId,
-                            deckId = match.deckId,
-                            deckName = match.deckName,
-                            ankiNoteId = match.noteId,
-                        )
-                    }
-                } else if (detail.deckId != null && detail.deckId > 0L) {
-                    val liveDeckName = ankiCardService.resolveDeckDisplayName(
-                        accountId = detail.ankiAccountId,
-                        deckId = detail.deckId,
-                        cachedDeckName = detail.deckName,
-                    )
-                    if (liveDeckName != null && liveDeckName != detail.deckName) {
-                        miningRepository.updateCachedDeckName(
-                            accountId = detail.ankiAccountId,
-                            deckId = detail.deckId,
-                            deckName = liveDeckName,
-                        )
-                        detail = detail.copy(deckName = liveDeckName)
-                    }
-                }
-            }
+            val detail = miningRepository.getItemDetail(languageTag, itemType, expression)
             activity?.runOnUiThread {
                 val b = _binding ?: return@runOnUiThread
                 if (!isAdded) return@runOnUiThread
                 currentDetail = detail
-                currentKanjiTrees = kanjiTrees
                 if (detail == null) {
                     navigator?.pop()
                     return@runOnUiThread
@@ -450,6 +432,78 @@ class WordGrammarDetailFragment : Fragment() {
                 populateMatchedSentences(detail)
                 populateUnlinkedSentences(detail)
             }
+
+            if (detail == null) return@execute
+
+            val kanjiSource = detail.kanji
+            if (kanjiSource.isNotBlank()) {
+                val kanjiTrees = heisigRadicalRepository.buildWordDecompositionTrees(kanjiSource)
+                activity?.runOnUiThread {
+                    if (!isAdded || _binding == null) return@runOnUiThread
+                    currentKanjiTrees = kanjiTrees
+                    if (isKanjiRevealed) {
+                        updateRevealViews()
+                    }
+                }
+            }
+
+            var updatedDetail = detail
+            var changed = false
+            if (detail.ankiNoteId == null) {
+                val match = ankiCardService.findMatch(
+                    languageTag = detail.languageTag,
+                    itemType = detail.itemType,
+                    expression = detail.expression,
+                    reading = detail.kana,
+                )
+                if (match != null) {
+                    miningRepository.updateExtractedItemAnkiMatch(
+                        languageTag = detail.languageTag,
+                        itemType = detail.itemType,
+                        expression = detail.expression,
+                        match = match,
+                    )
+                    updatedDetail = detail.copy(
+                        ankiAccountId = match.accountId,
+                        deckId = match.deckId,
+                        deckName = match.deckName,
+                        ankiNoteId = match.noteId,
+                    )
+                    changed = true
+                }
+            } else if (detail.deckId != null && detail.deckId > 0L) {
+                val liveDeckName = ankiCardService.resolveDeckDisplayName(
+                    accountId = detail.ankiAccountId,
+                    deckId = detail.deckId,
+                    cachedDeckName = detail.deckName,
+                )
+                if (liveDeckName != null && liveDeckName != detail.deckName) {
+                    miningRepository.updateCachedDeckName(
+                        accountId = detail.ankiAccountId,
+                        deckId = detail.deckId,
+                        deckName = liveDeckName,
+                    )
+                    updatedDetail = detail.copy(deckName = liveDeckName)
+                    changed = true
+                }
+            }
+            if (changed) {
+                activity?.runOnUiThread {
+                    if (!isAdded || _binding == null) return@runOnUiThread
+                    currentDetail = updatedDetail
+                    updateCreateAnkiCardButton(updatedDetail)
+                }
+            }
+        }
+    }
+
+    private fun updateCreateAnkiCardButton(detail: ExtractedItemDetail) {
+        val b = _binding ?: return
+        val linkedDeck = detail.deckName?.takeIf { detail.ankiNoteId != null && it.isNotBlank() }
+        b.createAnkiCardButton.text = if (linkedDeck != null) {
+            getString(R.string.create_anki_card_with_existing_action, linkedDeck)
+        } else {
+            getString(R.string.create_anki_card_action)
         }
     }
 
@@ -459,59 +513,20 @@ class WordGrammarDetailFragment : Fragment() {
         val hasCorpusRow = detail.hasExtractedItemRow
         val hasOccurrence = occurrenceId >= 0L
 
-        b.kanaEditButton.visibility = if (isUserWord) View.VISIBLE else View.GONE
         b.reparseUserWordButton.visibility = if (isUserWord) View.VISIBLE else View.GONE
         val hasOverflow = hasOccurrence || isUserWord
         b.overflowMenuButton.visibility = if (hasOverflow) View.VISIBLE else View.GONE
         b.folderRow.visibility = if (hasCorpusRow) View.VISIBLE else View.GONE
-        b.meaningPickButton.visibility =
-            if (detail.itemType != ItemType.GRAMMAR && hasCorpusRow) View.VISIBLE else View.GONE
+        updateCreateAnkiCardButton(detail)
 
-        b.markSeenButton.visibility = if (hasOccurrence) View.VISIBLE else View.GONE
-        b.hideItemButton.visibility = if (hasCorpusRow) View.VISIBLE else View.GONE
-        b.archiveItemButton.visibility = if (hasCorpusRow) View.VISIBLE else View.GONE
-        b.folderActionButton.visibility = if (hasCorpusRow) View.VISIBLE else View.GONE
-        val showButtonsRow = hasOccurrence || hasCorpusRow
-        b.wordActionDivider.visibility = if (showButtonsRow) View.VISIBLE else View.GONE
-        b.corpusActionRow.visibility = if (showButtonsRow) View.VISIBLE else View.GONE
-        b.corpusActionRow.post { alignTargetWordWithFirstButton() }
-    }
-
-    private fun alignTargetWordWithFirstButton() {
-        val b = _binding ?: return
-        val density = resources.displayMetrics.density
-        val backBtn = b.backButton
-        val dividerLeft = b.wordActionDivider.left.takeIf { it > 0 } ?: (16 * density).toInt()
-        val drawableBox = (backBtn.width - backBtn.paddingStart - backBtn.paddingEnd)
-            .takeIf { it > 0 } ?: (32 * density).toInt()
-        val arrowInset = backBtn.paddingStart + (drawableBox * 4f / 24f).toInt()
-        val backLp = backBtn.layoutParams as? ViewGroup.MarginLayoutParams
-        val targetBackMargin = (dividerLeft - arrowInset).coerceAtLeast(0)
-        if (backLp != null && backLp.marginStart != targetBackMargin) {
-            backLp.marginStart = targetBackMargin
-            backBtn.layoutParams = backLp
-        }
-        val arrowVisualRight = dividerLeft + (drawableBox * 16f / 24f).toInt()
-        val minTitleStart = arrowVisualRight + (10 * density).toInt()
-
-        val row = b.corpusActionRow
-        val title = b.targetExpressionText
-        if (row.visibility != View.VISIBLE) {
-            if (title.paddingStart != minTitleStart) {
-                title.setPaddingRelative(minTitleStart, title.paddingTop, title.paddingEnd, title.paddingBottom)
-            }
-            return
-        }
-        val firstBtn = (0 until row.childCount)
-            .map { row.getChildAt(it) }
-            .firstOrNull { it.visibility == View.VISIBLE && it is TextView && it.width > 0 }
-            as? TextView ?: return
-        val textWidth = firstBtn.paint.measureText(firstBtn.text.toString())
-        val textLeft = (firstBtn.left + (firstBtn.width - textWidth) / 2f).toInt()
-        val targetTitleStart = textLeft.coerceAtLeast(minTitleStart)
-        if (title.paddingStart != targetTitleStart) {
-            title.setPaddingRelative(targetTitleStart, title.paddingTop, title.paddingEnd, title.paddingBottom)
-        }
+        wordDockController?.bindState(
+            kana = detail.kana,
+            meaning = detail.meaning,
+            showMarkSeen = hasOccurrence,
+            markSeenEnabled = true,
+            markSeenAlpha = 1.0f,
+            showCorpusActions = hasCorpusRow,
+        )
     }
 
     private fun populateMatchedSentences(detail: ExtractedItemDetail) {
@@ -660,67 +675,6 @@ class WordGrammarDetailFragment : Fragment() {
             b.kanjiValueText.visibility = View.GONE
             b.kanjiDecompositionTree.visibility = View.GONE
         }
-
-        val userKanaDirect = detail?.isUserDictionaryWord == true
-        if (isKanaRevealed || userKanaDirect) {
-            b.kanaRevealButton.visibility = View.GONE
-            b.kanaValueText.visibility = View.VISIBLE
-            b.kanaValueText.text = detail?.kana?.ifBlank { "—" } ?: "—"
-            TextLocales.apply(b.kanaValueText, languageTag)
-        } else {
-            b.kanaRevealButton.visibility = View.VISIBLE
-            b.kanaValueText.visibility = View.GONE
-        }
-
-        val meaningText = detail?.meaning?.takeIf { it.isNotBlank() }
-        val source = detail?.definitionSource ?: DefinitionSource.AUTO
-        val chip = when {
-            meaningText == null || meaningText == "—" -> null
-            source == DefinitionSource.USER -> getString(R.string.chip_source_user)
-            source == DefinitionSource.USER_DICT -> getString(R.string.chip_source_userdict)
-            source == DefinitionSource.PICK -> getString(R.string.chip_source_pick)
-            else -> getString(R.string.chip_source_auto)
-        }
-        b.definitionSourceChip.text = chip.orEmpty()
-        b.definitionSourceChip.visibility = if (chip != null) View.VISIBLE else View.GONE
-        val userVoice = source == DefinitionSource.USER || source == DefinitionSource.USER_DICT
-        if (detail != null && (meaningText == null || meaningText == "—")) {
-            b.meaningRevealButton.visibility = View.GONE
-            b.meaningValueText.visibility = View.VISIBLE
-            b.meaningValueText.text = "—"
-        } else if (isMeaningRevealed || userVoice) {
-            b.meaningRevealButton.visibility = View.GONE
-            b.meaningValueText.visibility = View.VISIBLE
-            b.meaningValueText.text = meaningText ?: "—"
-        } else {
-            b.meaningRevealButton.visibility = View.VISIBLE
-            b.meaningValueText.visibility = View.GONE
-        }
-    }
-
-    private fun showDefinitionEditorDialog() {
-        val ctx = context ?: return
-        val d = currentDetail ?: return
-        val input = EditText(ctx).apply {
-            setText(d.meaning.takeIf { it != "—" }.orEmpty())
-            hint = getString(R.string.definition_edit_hint)
-            minLines = 2
-            maxLines = 6
-            setSelection(text.length)
-        }
-        val builder = AlertDialog.Builder(ctx)
-            .setTitle(R.string.definition_edit_title)
-            .setView(input)
-            .setNegativeButton(R.string.btn_cancel, null)
-            .setPositiveButton(R.string.btn_save_text) { _, _ ->
-                applyDefinitionEdit(input.text.toString())
-            }
-        if (!d.systemMeaning.isNullOrBlank()) {
-            builder.setNeutralButton(R.string.revert_to_dictionary) { _, _ ->
-                applyDefinitionEdit("")
-            }
-        }
-        builder.show()
     }
 
     private fun applyDefinitionEdit(text: String) {
@@ -731,7 +685,7 @@ class WordGrammarDetailFragment : Fragment() {
                 val b = _binding ?: return@runOnUiThread
                 if (!isAdded) return@runOnUiThread
                 if (applied) {
-                    isMeaningRevealed = true
+                    wordDockController?.markMeaningRevealed()
                     loadDetail()
                     UndoUi.maybeShow(b.root, miningRepository) { loadDetail() }
                 }
@@ -771,7 +725,7 @@ class WordGrammarDetailFragment : Fragment() {
                     activity?.runOnUiThread {
                         if (!isAdded || _binding == null) return@runOnUiThread
                         if (updated) {
-                            isKanaRevealed = true
+                            wordDockController?.markKanaRevealed()
                             loadDetail()
                         }
                     }
@@ -927,58 +881,160 @@ class WordGrammarDetailFragment : Fragment() {
 
     private data class PickRow(val label: String, val headword: String, val reading: String)
 
-    private fun showDefinitionPickDialog() {
+    private fun showDefinitionPickOrCustomDialog() {
         val d = currentDetail ?: return
-        if (d.itemType == ItemType.GRAMMAR) return
         ioExecutor.execute {
-            val rows: List<PickRow> = when (d.languageTag) {
-                LanguageTag.JAPANESE -> dictionaryRepository.lookupJapaneseWords(d.expression)
-                    .map {
-                        PickRow(
-                            "${it.headword} · ${it.reading}${if (it.isCommon) "  [常用]" else ""}\n" +
-                                it.glosses.takeForPicker(),
-                            it.headword,
-                            it.reading,
-                        )
-                    }
-                LanguageTag.CHINESE -> dictionaryRepository.lookupChineseWords(d.expression)
-                    .map {
-                        PickRow(
-                            "${it.simplified}（${it.traditional}） · ${it.pinyin}\n" +
-                                it.definitions.takeForPicker(),
-                            it.simplified,
-                            it.pinyin,
-                        )
-                    }
-                LanguageTag.NA -> emptyList()
+            val rows: List<PickRow> = if (d.itemType == ItemType.GRAMMAR || !d.hasExtractedItemRow) {
+                emptyList()
+            } else {
+                when (d.languageTag) {
+                    LanguageTag.JAPANESE -> dictionaryRepository.lookupJapaneseWords(d.expression)
+                        .map {
+                            PickRow(
+                                "${it.headword} · ${it.reading}${if (it.isCommon) "  [常用]" else ""}\n" +
+                                    it.glosses.takeForPicker(),
+                                it.headword,
+                                it.reading,
+                            )
+                        }
+                    LanguageTag.CHINESE -> dictionaryRepository.lookupChineseWords(d.expression)
+                        .map {
+                            PickRow(
+                                "${it.simplified}（${it.traditional}） · ${it.pinyin}\n" +
+                                    it.definitions.takeForPicker(),
+                                it.simplified,
+                                it.pinyin,
+                            )
+                        }
+                    LanguageTag.NA -> emptyList()
+                }
             }
             activity?.runOnUiThread {
                 val ctx = context ?: return@runOnUiThread
-                if (!isAdded || _binding == null || rows.isEmpty()) return@runOnUiThread
-                val labels = (listOf(getString(R.string.meaning_pick_auto)) + rows.map { it.label }).toTypedArray()
-                val checked = if (d.pickedHeadword != null && d.pickedReading != null) {
-                    rows.indexOfFirst { it.headword == d.pickedHeadword && it.reading == d.pickedReading }
-                        .let { if (it >= 0) it + 1 else 0 }
-                } else {
-                    0
+                if (!isAdded || _binding == null) return@runOnUiThread
+
+                val density = resources.displayMetrics.density
+                val pad = (18 * density).toInt()
+                val container = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(pad, (8 * density).toInt(), pad, (8 * density).toInt())
                 }
-                AlertDialog.Builder(ctx)
-                    .setTitle(R.string.title_definition_pick)
-                    .setSingleChoiceItems(labels, checked) { dialog, which ->
-                        dialog.dismiss()
-                        if (d.definitionSource == DefinitionSource.USER ||
-                            d.definitionSource == DefinitionSource.USER_DICT
-                        ) {
-                            AlertDialog.Builder(ctx)
-                                .setMessage(R.string.pick_over_user_confirm)
-                                .setNegativeButton(R.string.btn_cancel, null)
-                                .setPositiveButton(R.string.pick_over_user_ok) { _, _ -> applyDefinitionPick(d, rows, which) }
-                                .show()
-                        } else {
-                            applyDefinitionPick(d, rows, which)
+
+                val isUserOwned = d.definitionSource == DefinitionSource.USER ||
+                    d.definitionSource == DefinitionSource.USER_DICT
+
+                var radioGroup: RadioGroup? = null
+                val indexByButtonId = HashMap<Int, Int>()
+                if (rows.isNotEmpty()) {
+                    val labels = listOf(getString(R.string.meaning_pick_auto)) + rows.map { it.label }
+                    val initialChecked = if (isUserOwned) {
+                        -1
+                    } else if (d.pickedHeadword != null && d.pickedReading != null) {
+                        rows.indexOfFirst { it.headword == d.pickedHeadword && it.reading == d.pickedReading }
+                            .let { if (it >= 0) it + 1 else 0 }
+                    } else {
+                        0
+                    }
+
+                    val rg = RadioGroup(ctx).apply { orientation = RadioGroup.VERTICAL }
+                    var checkedRadioId = View.NO_ID
+                    labels.forEachIndexed { idx, labelText ->
+                        val rbId = View.generateViewId()
+                        indexByButtonId[rbId] = idx
+                        val rb = RadioButton(ctx).apply {
+                            id = rbId
+                            text = labelText
+                            textSize = 14f
+                            setPadding((8 * density).toInt(), (8 * density).toInt(), 0, (8 * density).toInt())
+                        }
+                        rg.addView(rb)
+                        if (idx == initialChecked) checkedRadioId = rbId
+                    }
+                    if (checkedRadioId != View.NO_ID) {
+                        rg.check(checkedRadioId)
+                    }
+                    radioGroup = rg
+                    container.addView(rg)
+
+                    container.addView(
+                        View(ctx).apply {
+                            val tv = TypedValue()
+                            val divColor = if (ctx.theme.resolveAttribute(
+                                    com.google.android.material.R.attr.colorOutlineVariant, tv, true,
+                                )
+                            ) {
+                                tv.data
+                            } else {
+                                0x33888888
+                            }
+                            setBackgroundColor(divColor)
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                (1 * density).toInt().coerceAtLeast(1),
+                            ).apply {
+                                topMargin = (10 * density).toInt()
+                                bottomMargin = (10 * density).toInt()
+                            }
+                        },
+                    )
+                }
+
+                val customInput = EditText(ctx).apply {
+                    hint = getString(R.string.custom_definition_hint)
+                    minLines = 2
+                    maxLines = 4
+                    gravity = Gravity.TOP or Gravity.START
+                    if (isUserOwned) {
+                        val existing = d.meaning.takeIf { it != "—" }.orEmpty()
+                        setText(existing)
+                        setSelection(existing.length)
+                    }
+                }
+                customInput.addTextChangedListener(object : TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                    override fun afterTextChanged(s: Editable?) {
+                        if (!s.isNullOrBlank()) {
+                            radioGroup?.clearCheck()
                         }
                     }
+                })
+                radioGroup?.setOnCheckedChangeListener { _, checkedId ->
+                    if (checkedId != View.NO_ID) {
+                        customInput.clearFocus()
+                    }
+                }
+                container.addView(customInput)
+
+                val scroll = ScrollView(ctx).apply { addView(container) }
+                AlertDialog.Builder(ctx)
+                    .setTitle(R.string.title_definition_pick)
+                    .setView(scroll)
                     .setNegativeButton(R.string.btn_cancel, null)
+                    .setPositiveButton(R.string.btn_save_text) { _, _ ->
+                        val checkedId = radioGroup?.checkedRadioButtonId ?: View.NO_ID
+                        val selectedPick = indexByButtonId[checkedId]
+                        if (selectedPick != null) {
+                            if (isUserOwned) {
+                                AlertDialog.Builder(ctx)
+                                    .setMessage(R.string.pick_over_user_confirm)
+                                    .setNegativeButton(R.string.btn_cancel, null)
+                                    .setPositiveButton(R.string.pick_over_user_ok) { _, _ ->
+                                        applyDefinitionPick(d, rows, selectedPick)
+                                    }
+                                    .show()
+                            } else {
+                                applyDefinitionPick(d, rows, selectedPick)
+                            }
+                        } else {
+                            val customText = customInput.text.toString().trim()
+                            if (customText.isNotEmpty()) {
+                                applyDefinitionEdit(customText)
+                            } else if (isUserOwned) {
+                                applyDefinitionEdit("")
+                            }
+                        }
+                    }
                     .show()
             }
         }
@@ -996,7 +1052,7 @@ class WordGrammarDetailFragment : Fragment() {
                 activity?.runOnUiThread {
                     val b = _binding ?: return@runOnUiThread
                     if (!isAdded) return@runOnUiThread
-                    isMeaningRevealed = true
+                    wordDockController?.markMeaningRevealed()
                     loadDetail()
                     UndoUi.maybeShow(b.root, miningRepository) { loadDetail() }
                 }
@@ -1009,24 +1065,20 @@ class WordGrammarDetailFragment : Fragment() {
 
     private fun setActionButtonsEnabled(enabled: Boolean) {
         val b = _binding ?: return
-        b.markSeenButton.isEnabled = enabled
-        b.hideItemButton.isEnabled = enabled
-        b.archiveItemButton.isEnabled = enabled
-        b.folderActionButton.isEnabled = enabled
+        wordDockController?.setActionsEnabled(enabled)
         b.overflowMenuButton.isEnabled = enabled
     }
 
     companion object {
-        private const val MENU_REPARSE_USER_WORD = 1
-        private const val MENU_DELETE_USER_WORD = 2
-        private const val MENU_DELETE_OCCURRENCE = 3
+        private const val MENU_EDIT_USER_READING = 1
+        private const val MENU_REPARSE_USER_WORD = 2
+        private const val MENU_DELETE_USER_WORD = 3
+        private const val MENU_DELETE_OCCURRENCE = 4
         private const val ARG_OCCURRENCE_ID = "arg_occurrence_id"
         private const val ARG_LANGUAGE_TAG = "arg_language_tag"
         private const val ARG_ITEM_TYPE = "arg_item_type"
         private const val ARG_EXPRESSION = "arg_expression"
         private const val STATE_KANJI_REVEALED = "state_kanji_revealed"
-        private const val STATE_KANA_REVEALED = "state_kana_revealed"
-        private const val STATE_MEANING_REVEALED = "state_meaning_revealed"
 
         fun newInstance(
             occurrenceId: Long,

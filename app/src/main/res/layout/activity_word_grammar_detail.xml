@@ -7,12 +7,11 @@
     android:fitsSystemWindows="true"
     android:orientation="vertical">
 
-    <!-- Top Elevated Word Component (integrated back arrow aligned with leftmost button + title + triage buttons) -->
+    <!-- Top Elevated Word Title Header (matching Sentence View) -->
     <LinearLayout
-        android:id="@+id/wordActionDock"
+        android:id="@+id/wordTopBar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginBottom="32dp"
         android:background="?attr/colorSurfaceContainerHigh"
         android:elevation="10dp"
         android:orientation="vertical"
@@ -22,8 +21,8 @@
             android:id="@+id/wordHeaderRow"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:paddingTop="20dp"
-            android:paddingBottom="16dp">
+            android:paddingTop="18dp"
+            android:paddingBottom="14dp">
 
             <TextView
                 android:id="@+id/targetExpressionText"
@@ -70,60 +69,6 @@
         </FrameLayout>
 
         <View
-            android:id="@+id/wordActionDivider"
-            android:layout_width="match_parent"
-            android:layout_height="1.5dp"
-            android:layout_marginHorizontal="16dp"
-            android:layout_marginBottom="4dp"
-            android:background="?attr/colorOutlineVariant" />
-
-        <LinearLayout
-            android:id="@+id/corpusActionRow"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:paddingHorizontal="12dp"
-            android:paddingBottom="8dp">
-
-            <Button
-                android:id="@+id/markSeenButton"
-                style="?attr/buttonBarButtonStyle"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:paddingHorizontal="4dp"
-                android:text="@string/btn_mark_seen" />
-
-            <Button
-                android:id="@+id/hideItemButton"
-                style="?attr/buttonBarButtonStyle"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:paddingHorizontal="4dp"
-                android:text="@string/btn_hide" />
-
-            <Button
-                android:id="@+id/archiveItemButton"
-                style="?attr/buttonBarButtonStyle"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:paddingHorizontal="4dp"
-                android:text="@string/btn_archive" />
-
-            <Button
-                android:id="@+id/folderActionButton"
-                style="?attr/buttonBarButtonStyle"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:paddingHorizontal="4dp"
-                android:text="@string/label_folder" />
-
-        </LinearLayout>
-
-        <View
             android:layout_width="match_parent"
             android:layout_height="1.5dp"
             android:background="?attr/colorOutlineVariant" />
@@ -137,6 +82,7 @@
         android:clipToPadding="false"
         android:fillViewport="true"
         android:paddingHorizontal="20dp"
+        android:paddingTop="12dp"
         android:paddingBottom="12dp">
 
         <LinearLayout
@@ -152,7 +98,8 @@
                 android:id="@+id/matchingPhotosStrip"
                 android:layout_width="match_parent"
                 android:layout_height="112dp"
-                android:clipToPadding="false" />
+                android:clipToPadding="false"
+                android:visibility="gone" />
 
             <!-- 1.5. Stage-2 M2 (R4 / U3): Parallel non-photo media sources (video episodes),
                  never synthesized as fake ScrapedPhoto rows. Hidden when empty. -->
@@ -232,86 +179,6 @@
             </LinearLayout>
 
             <LinearLayout
-                android:id="@+id/kanaRevealRow"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingVertical="6dp">
-
-                <TextView
-                    android:textIsSelectable="true"
-                    android:layout_width="64dp"
-                    android:layout_height="wrap_content"
-                    android:text="@string/label_kana"
-                    android:textStyle="bold" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/kanaRevealButton"
-                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="@string/btn_reveal" />
-
-                <TextView
-                    android:textIsSelectable="true"
-                    android:id="@+id/kanaValueText"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:textSize="15sp"
-                    android:visibility="gone" />
-
-                <ImageButton
-                    android:id="@+id/kanaEditButton"
-                    android:layout_width="36dp"
-                    android:layout_height="36dp"
-                    android:background="?attr/selectableItemBackgroundBorderless"
-                    android:contentDescription="@string/btn_edit_content_desc"
-                    android:src="@drawable/ic_edit_pencil"
-                    android:visibility="gone" />
-
-            </LinearLayout>
-
-            <!-- v11 user definition + notes. v16 (docs/definition-model-design.md §3.3):
-                 the 定義 row is REMOVED — the 意味 row became the merged definition
-                 (source chip + pencil + 変更). The row stays in XML, permanently gone,
-                 so no binding renames were needed for siblings. -->
-            <LinearLayout
-                android:id="@+id/userDefinitionRow"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingVertical="6dp"
-                android:visibility="gone">
-
-                <TextView
-                    android:textIsSelectable="true"
-                    android:layout_width="64dp"
-                    android:layout_height="wrap_content"
-                    android:text="@string/label_user_definition"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:textIsSelectable="true"
-                    android:id="@+id/userDefinitionValueText"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:textSize="15sp" />
-
-                <ImageButton
-                    android:id="@+id/userDefinitionEditButton"
-                    android:layout_width="36dp"
-                    android:layout_height="36dp"
-                    android:background="?attr/selectableItemBackgroundBorderless"
-                    android:contentDescription="@string/btn_edit_content_desc"
-                    android:src="@drawable/ic_edit_pencil" />
-
-            </LinearLayout>
-
-            <LinearLayout
                 android:id="@+id/userNotesRow"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -378,71 +245,6 @@
 
             </LinearLayout>
 
-            <LinearLayout
-                android:id="@+id/meaningRevealRow"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingVertical="6dp">
-
-                <TextView
-                    android:textIsSelectable="true"
-                    android:layout_width="64dp"
-                    android:layout_height="wrap_content"
-                    android:text="@string/label_meaning"
-                    android:textStyle="bold" />
-
-                <!-- v16 merged definition row (docs/definition-model-design.md §3.3):
-                     provenance chip — 辞書/選択/ユーザー/名簿 — hidden for blank meanings. -->
-                <TextView
-                    android:id="@+id/definitionSourceChip"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginEnd="6dp"
-                    android:textColor="?attr/colorPrimary"
-                    android:textSize="11sp"
-                    android:visibility="gone" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/meaningRevealButton"
-                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="@string/btn_reveal" />
-
-                <TextView
-                    android:textIsSelectable="true"
-                    android:id="@+id/meaningValueText"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:textSize="15sp"
-                    android:visibility="gone" />
-
-                <!-- v16: pencil on the merged row opens the definition editor
-                     (save -> USER, blank save -> revert to dictionary). -->
-                <ImageButton
-                    android:id="@+id/meaningEditButton"
-                    android:layout_width="36dp"
-                    android:layout_height="36dp"
-                    android:background="?attr/selectableItemBackgroundBorderless"
-                    android:contentDescription="@string/btn_edit_content_desc"
-                    android:src="@drawable/ic_edit_pencil" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/meaningPickButton"
-                    style="@style/Widget.MaterialComponents.Button.TextButton"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:minWidth="0dp"
-                    android:minHeight="0dp"
-                    android:paddingHorizontal="6dp"
-                    android:text="@string/btn_reselect_definition"
-                    android:textSize="12sp" />
-
-            </LinearLayout>
-
             <!-- 4. Japanese Corpus Frequency -->
             <TextView
                 android:textIsSelectable="true"
@@ -452,6 +254,18 @@
                 android:layout_marginTop="12dp"
                 android:textSize="14sp"
                 android:textStyle="bold" />
+
+            <!-- 4.5 Create Anki Card action -->
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/createAnkiCardButton"
+                style="@style/Widget.Material3.Button.TonalButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="@string/create_anki_card_action"
+                android:textSize="13sp"
+                app:icon="@drawable/ic_add"
+                app:iconGravity="textStart" />
 
             <!-- 5. Original Japanese Sentences (Tap any sentence to amend) -->
             <TextView
@@ -528,5 +342,12 @@
         </LinearLayout>
 
     </ScrollView>
+
+    <!-- Shared Bottom Elevated Dock (above primary nav): kana & imi reveal chips (+ edit pencil after imi) -> hr -> triage buttons -->
+    <include
+        android:id="@+id/wordDock"
+        layout="@layout/view_word_triage_dock"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content" />
 
 </LinearLayout>

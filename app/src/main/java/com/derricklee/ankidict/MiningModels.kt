@@ -149,8 +149,11 @@ data class WordDefinitionRow(
     val occurrenceCount: Int,
     val levelBadge: String?,
     val corpusRank: Int?,
+    val ankiNoteId: Long? = null,
+    val ankiDeckNames: List<String> = emptyList(),
 ) {
     fun formatFrequencyColumn(): String = formatFrequencySummary(occurrenceCount, levelBadge, corpusRank)
+    fun canonicalKey(): CanonicalItemKey = CanonicalItemKey(languageTag, itemType, expression)
 }
 
 data class MatchedSentence(

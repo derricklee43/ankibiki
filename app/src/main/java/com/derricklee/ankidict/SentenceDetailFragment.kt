@@ -49,6 +49,7 @@ class SentenceDetailFragment : Fragment() {
     private var focusItemType: ItemType = ItemType.WORD
     private var focusOccurrenceId: Long = -1L
     private var fromWordDetail: Boolean = false
+    private var focusDockController: WordTriageDockController? = null
     private var focusActionBusy = false
     private var editorBusy = false
     private var deleteBusy = false
@@ -187,6 +188,7 @@ class SentenceDetailFragment : Fragment() {
         currentVideoBitmap?.recycle()
         currentVideoBitmap = null
         editorRows.clear()
+        focusDockController = null
         _binding = null
         super.onDestroyView()
     }
@@ -203,24 +205,21 @@ class SentenceDetailFragment : Fragment() {
         val expr = focusExpression ?: return
         val density = resources.displayMetrics.density
         val surfaceHigh = MaterialColors.getColor(
-            binding.focusWordActionBar,
+            binding.focusWordTopBar,
             com.google.android.material.R.attr.colorSurfaceContainerHigh,
             0xFFF0E6E9.toInt(),
         )
-        binding.focusWordActionBar.setBackgroundColor(surfaceHigh)
-        binding.focusWordActionBar.elevation = 10f * density
+        binding.focusWordTopBar.setBackgroundColor(surfaceHigh)
+        binding.focusWordTopBar.elevation = 10f * density
         binding.focusWordBottomBorder.visibility = View.VISIBLE
         binding.focusWordHeaderRow.setPaddingRelative(
             0,
-            (20 * density).toInt(),
+            (18 * density).toInt(),
             0,
-            (16 * density).toInt(),
+            (14 * density).toInt(),
         )
 
-        binding.focusWordTitle.visibility = View.VISIBLE
-        binding.focusWordTitle.text = expr
-        TextLocales.apply(binding.focusWordTitle, languageTag)
-        binding.focusWordTitle.setOnClickListener {
+        val openFocusedWordDetail: () -> Unit = {
             if (fromWordDetail) {
                 navigator?.pop()
             } else {
@@ -234,109 +233,100 @@ class SentenceDetailFragment : Fragment() {
                 )
             }
         }
+        binding.focusWordTitle.visibility = View.VISIBLE
+        binding.focusWordTitle.text = expr
+        TextLocales.apply(binding.focusWordTitle, languageTag)
+        binding.focusWordTitle.setOnClickListener { openFocusedWordDetail() }
 
-        binding.focusWordDivider.visibility = View.VISIBLE
-        binding.focusWordButtonsRow.visibility = View.VISIBLE
-        binding.focusMarkSeenButton.visibility =
-            if (focusOccurrenceId >= 0L) View.VISIBLE else View.GONE
-
-        binding.focusMarkSeenButton.setOnClickListener {
-            if (focusActionBusy || focusOccurrenceId < 0L) return@setOnClickListener
-            setFocusActionsEnabled(false)
-            ioExecutor.execute {
-                miningRepository.markOccurrenceSeen(focusOccurrenceId)
-                activity?.runOnUiThread {
-                    val ctx = context ?: return@runOnUiThread
-                    if (!isAdded || _binding == null) return@runOnUiThread
-                    Toast.makeText(ctx, R.string.occurrence_marked_seen_toast, Toast.LENGTH_SHORT).show()
-                    navigator?.pop()
+        focusDockController = WordTriageDockController(
+            binding = binding.focusWordDock,
+            backButton = binding.backButton,
+            titleView = binding.focusWordTitle,
+            languageTag = languageTag,
+            itemType = focusItemType,
+            expression = expr,
+            alwaysShowMeaningSlot = false,
+            onOpenDetail = openFocusedWordDetail,
+            onEditMeaning = null,
+            onMarkSeen = {
+                if (focusActionBusy || focusOccurrenceId < 0L) return@WordTriageDockController
+                setFocusActionsEnabled(false)
+                ioExecutor.execute {
+                    miningRepository.markOccurrenceSeen(focusOccurrenceId)
+                    activity?.runOnUiThread {
+                        val ctx = context ?: return@runOnUiThread
+                        if (!isAdded || _binding == null) return@runOnUiThread
+                        Toast.makeText(ctx, R.string.occurrence_marked_seen_toast, Toast.LENGTH_SHORT).show()
+                        navigator?.pop()
+                    }
                 }
-            }
-        }
-        binding.focusHideButton.setOnClickListener {
-            if (focusActionBusy) return@setOnClickListener
-            setFocusActionsEnabled(false)
-            ioExecutor.execute {
-                miningRepository.hideItem(languageTag, focusItemType, expr)
-                activity?.runOnUiThread {
-                    val ctx = context ?: return@runOnUiThread
-                    if (!isAdded || _binding == null) return@runOnUiThread
-                    Toast.makeText(ctx, R.string.item_hidden_toast, Toast.LENGTH_SHORT).show()
-                    navigator?.pop()
+            },
+            onHide = {
+                if (focusActionBusy) return@WordTriageDockController
+                setFocusActionsEnabled(false)
+                ioExecutor.execute {
+                    miningRepository.hideItem(languageTag, focusItemType, expr)
+                    activity?.runOnUiThread {
+                        val ctx = context ?: return@runOnUiThread
+                        if (!isAdded || _binding == null) return@runOnUiThread
+                        Toast.makeText(ctx, R.string.item_hidden_toast, Toast.LENGTH_SHORT).show()
+                        navigator?.pop()
+                    }
                 }
-            }
-        }
-        binding.focusArchiveButton.setOnClickListener {
-            if (focusActionBusy) return@setOnClickListener
-            setFocusActionsEnabled(false)
-            ioExecutor.execute {
-                miningRepository.archiveItem(languageTag, focusItemType, expr)
-                activity?.runOnUiThread {
-                    val ctx = context ?: return@runOnUiThread
-                    if (!isAdded || _binding == null) return@runOnUiThread
-                    Toast.makeText(ctx, R.string.item_archived_toast, Toast.LENGTH_SHORT).show()
-                    navigator?.pop()
+            },
+            onArchive = {
+                if (focusActionBusy) return@WordTriageDockController
+                setFocusActionsEnabled(false)
+                ioExecutor.execute {
+                    miningRepository.archiveItem(languageTag, focusItemType, expr)
+                    activity?.runOnUiThread {
+                        val ctx = context ?: return@runOnUiThread
+                        if (!isAdded || _binding == null) return@runOnUiThread
+                        Toast.makeText(ctx, R.string.item_archived_toast, Toast.LENGTH_SHORT).show()
+                        navigator?.pop()
+                    }
                 }
-            }
-        }
-        binding.focusFolderButton.setOnClickListener {
-            if (!focusActionBusy) showFocusFolderPicker(expr)
-        }
-        binding.focusWordButtonsRow.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            alignFocusTitleWithFirstButton()
-        }
-    }
-
-    private fun alignFocusTitleWithFirstButton() {
-        val b = _binding ?: return
-        val density = resources.displayMetrics.density
-        val backBtn = b.backButton
-        val dividerLeft = b.focusWordDivider.left.takeIf { it > 0 } ?: (16 * density).toInt()
-        val drawableBox = (backBtn.width - backBtn.paddingStart - backBtn.paddingEnd)
-            .takeIf { it > 0 } ?: (32 * density).toInt()
-        val arrowInset = backBtn.paddingStart + (drawableBox * 4f / 24f).toInt()
-        val backLp = backBtn.layoutParams as? ViewGroup.MarginLayoutParams
-        val targetBackMargin = (dividerLeft - arrowInset).coerceAtLeast(0)
-        if (backLp != null && backLp.marginStart != targetBackMargin) {
-            backLp.marginStart = targetBackMargin
-            backBtn.layoutParams = backLp
-        }
-        val arrowVisualRight = dividerLeft + (drawableBox * 16f / 24f).toInt()
-        val minTitleStart = arrowVisualRight + (10 * density).toInt()
-
-        val row = b.focusWordButtonsRow
-        val title = b.focusWordTitle
-        if (row.visibility != View.VISIBLE) {
-            if (title.paddingStart != minTitleStart) {
-                title.setPaddingRelative(minTitleStart, title.paddingTop, title.paddingEnd, title.paddingBottom)
-            }
-            return
-        }
-        val firstBtn = (0 until row.childCount)
-            .map { row.getChildAt(it) }
-            .firstOrNull { it.visibility == View.VISIBLE && it is TextView && it.width > 0 } as? TextView
-            ?: return
-        val textWidth = firstBtn.paint.measureText(firstBtn.text.toString())
-        val textLeft = (firstBtn.left + (firstBtn.width - textWidth) / 2f).toInt()
-        val targetTitleStart = textLeft.coerceAtLeast(minTitleStart)
-        if (title.paddingStart != targetTitleStart) {
-            title.setPaddingRelative(targetTitleStart, title.paddingTop, title.paddingEnd, title.paddingBottom)
+            },
+            onFolder = {
+                if (!focusActionBusy) showFocusFolderPicker(expr)
+            },
+        ).also { controller ->
+            controller.seedFromCache(
+                showMarkSeen = focusOccurrenceId >= 0L,
+                defaultShowCorpusActions = true,
+            )
         }
     }
 
     private fun setFocusActionsEnabled(enabled: Boolean) {
         focusActionBusy = !enabled
-        val b = _binding ?: return
-        b.focusMarkSeenButton.isEnabled = enabled
-        b.focusHideButton.isEnabled = enabled
-        b.focusArchiveButton.isEnabled = enabled
-        b.focusFolderButton.isEnabled = enabled
+        focusDockController?.setActionsEnabled(enabled)
     }
 
     private fun loadFocusWordState() {
         val expr = focusExpression ?: return
         ioExecutor.execute {
             val hasItem = miningRepository.hasExtractedItem(languageTag, focusItemType, expr)
+            var kana: String? = null
+            var meaning: String? = null
+            runCatching {
+                miningRepository.readableDatabase.rawQuery(
+                    "SELECT kana, meaning FROM extracted_items WHERE language_tag = ? AND item_type = ? AND expression = ?",
+                    arrayOf(languageTag.name, focusItemType.name, expr),
+                ).use { c ->
+                    if (c.moveToFirst()) {
+                        kana = c.getString(0)
+                        meaning = c.getString(1)
+                    }
+                }
+            }
+            if (focusItemType == ItemType.WORD && (kana.isNullOrBlank() || meaning.isNullOrBlank())) {
+                val uw = runCatching { miningRepository.userWord(languageTag, expr) }.getOrNull()
+                if (uw != null) {
+                    if (kana.isNullOrBlank()) kana = uw.readingKana
+                    if (meaning.isNullOrBlank()) meaning = uw.meaning
+                }
+            }
             val occState = if (focusOccurrenceId >= 0L) {
                 runCatching {
                     miningRepository.readableDatabase.rawQuery(
@@ -348,23 +338,17 @@ class SentenceDetailFragment : Fragment() {
                 null
             }
             activity?.runOnUiThread {
-                val b = _binding ?: return@runOnUiThread
-                if (!isAdded) return@runOnUiThread
+                if (!isAdded || _binding == null) return@runOnUiThread
                 val showOccAck = focusOccurrenceId >= 0L && occState != null
-                b.focusMarkSeenButton.visibility = if (showOccAck) View.VISIBLE else View.GONE
-                if (showOccAck) {
-                    val isUnseen = occState == OccurrenceState.UNSEEN.name
-                    b.focusMarkSeenButton.isEnabled = isUnseen && !focusActionBusy
-                    b.focusMarkSeenButton.alpha = if (isUnseen) 1.0f else 0.45f
-                }
-                b.focusHideButton.visibility = if (hasItem) View.VISIBLE else View.GONE
-                b.focusArchiveButton.visibility = if (hasItem) View.VISIBLE else View.GONE
-                b.focusFolderButton.visibility = if (hasItem) View.VISIBLE else View.GONE
-                val showButtonsRow = showOccAck || hasItem
-                b.focusWordDivider.visibility = if (showButtonsRow) View.VISIBLE else View.GONE
-                b.focusWordButtonsRow.visibility = if (showButtonsRow) View.VISIBLE else View.GONE
-                b.focusWordActionBar.visibility = View.VISIBLE
-                b.focusWordButtonsRow.post { alignFocusTitleWithFirstButton() }
+                val isUnseen = occState == OccurrenceState.UNSEEN.name
+                focusDockController?.bindState(
+                    kana = kana,
+                    meaning = meaning,
+                    showMarkSeen = showOccAck,
+                    markSeenEnabled = isUnseen && !focusActionBusy,
+                    markSeenAlpha = if (isUnseen) 1.0f else 0.45f,
+                    showCorpusActions = hasItem,
+                )
             }
         }
     }

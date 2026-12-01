@@ -23,7 +23,8 @@
             android:contentDescription="@string/navigate_back"
             android:padding="6dp"
             android:scaleType="fitCenter"
-            android:src="@drawable/ic_arrow_back" />
+            android:src="@drawable/ic_arrow_back"
+            app:tint="?attr/colorOnSurface" />
 
         <TextView
             android:id="@+id/screenTitle"

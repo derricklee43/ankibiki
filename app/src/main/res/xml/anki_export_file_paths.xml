@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path
+        name="saved_video_clips"
+        path="saved_video_clips/" />
+    <cache-path
+        name="video_slices"
+        path="video_slices/" />
+    <cache-path
+        name="anki_export"
+        path="anki_export/" />
+</paths>
